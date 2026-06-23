@@ -28,7 +28,8 @@ export type BridgeResponseType =
   | "REVIEW_RESULT"
   | "REVIEW_ERROR"
   | "AUTH_DIAG"
-  | "KEYBOARD_STATE";
+  | "KEYBOARD_STATE"
+  | "APP_CONTEXT";
 
 export type BridgeMessage<T = unknown> = {
   type: BridgeMessageType;
@@ -118,4 +119,15 @@ export type KeyboardStatePayload = {
   state: KeyboardBridgeState;
   height: number;
   duration: number;
+};
+
+export type AppContextPayload = {
+  v: 1;
+  isNativeApp: true;
+  appVersion: string;
+  platform: "ios" | "android";
+  osVersion: string;
+  deviceModel: string;
+  pushPermission: "granted" | "denied" | "not_determined";
+  locale: string;
 };
