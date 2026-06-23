@@ -8,6 +8,7 @@ import { useSocialAuth } from '@/features/social-auth';
 import { createNavigationGate } from '@/features/webview-navigation';
 import { getNotificationStatus } from '@/features/push-notification';
 import { useNetworkStatus } from '@/shared/lib/network';
+import { useAnalyticsBridge } from '@/features/analytics-bridge';
 import { OfflineScreen } from '@/widgets/offline-screen';
 import { DebugOverlay } from '@/widgets/debug-overlay';
 import { FloatingBackBar } from '@/widgets/floating-back-bar';
@@ -55,6 +56,7 @@ function AppContent() {
   }, [shareTargetUrl, clearShareTarget]);
 
   const { isOffline, refresh: refreshNetwork } = useNetworkStatus();
+  const { sendAppContext } = useAnalyticsBridge(sendToWebView);
 
   const { cookiesRestored } = useCookieLifecycle({ sendToWebView });
 
@@ -78,6 +80,8 @@ function AppContent() {
         );
       }
     }
+
+    void sendAppContext();
 
     const status = await getNotificationStatus();
 
