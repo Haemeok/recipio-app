@@ -84,8 +84,9 @@ const summarizeCookies = async (
  * WebView 쿠키를 AsyncStorage에 백업/복원하는 서비스
  * Android 앱 업데이트 시 WebView 쿠키가 초기화되는 문제 대응
  *
- * 동작은 변경 금지 (운영 telemetry로 net-positive 입증).
- * 진단 emit만 옵션으로 추가 — `send` 미지정 시 emit 생략.
+ * backup 캡처 동작은 변경 금지 (운영 telemetry로 net-positive 입증).
+ * restore는 token 쿠키만 재주입 — 비-token(preferred_locale 등)은 WebView
+ * 최신값을 덮어쓰지 않도록 제외. 진단 emit은 옵션 (`send` 미지정 시 생략).
  */
 export const cookieBackupService = {
   backup: async ({ send, trigger }: EmitOpts = {}): Promise<void> => {
@@ -169,7 +170,17 @@ export const cookieBackupService = {
         return false;
       }
 
-      const cookies = JSON.parse(stored) as Record<string, CookieEntry>;
+      const allCookies = JSON.parse(stored) as Record<string, CookieEntry>;
+
+      // restore는 auth 쿠키만 재주입한다. preferred_locale 같은 비-token 쿠키는
+      // WebView에 살아있는 최신값이 backup보다 신선할 수 있어, 덮어쓰면 stale
+      // locale로 회귀(예: Android 콜드스타트에서 옛 언어로 켜짐). backup 캡처는
+      // 그대로 두고 주입 시점에서만 token-cookie로 한정.
+      const cookies: Record<string, CookieEntry> = Object.fromEntries(
+        Object.entries(allCookies).filter(([name]) =>
+          TOKEN_COOKIE_PATTERN.test(name)
+        )
+      );
 
       if (send) {
         const summary = await summarizeCookies(cookies);
