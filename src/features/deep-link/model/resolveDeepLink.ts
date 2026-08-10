@@ -21,10 +21,14 @@ const BLOCKED_PREFIXES = [
 // 공유 데이터는 App Group으로 따로 오므로 이 URL은 라우팅 대상이 아니다.
 const SHARE_EXTENSION_MARKER = 'dataurl=';
 
-const isBlockedPath = (pathname: string): boolean =>
-  BLOCKED_PREFIXES.some(
-    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+const isBlockedPath = (pathname: string): boolean => {
+  // 백엔드가 대소문자를 어떻게 라우팅하든 이쪽에서 닫는다.
+  // 소문자화는 비교용일 뿐, 반환 URL의 경로 대소문자는 보존된다.
+  const lowered = pathname.toLowerCase();
+  return BLOCKED_PREFIXES.some(
+    (prefix) => lowered === prefix || lowered.startsWith(`${prefix}/`),
   );
+};
 
 /**
  * 외부에서 들어온 딥링크를 WebView에 넣어도 되는 URL로 변환한다.

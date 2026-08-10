@@ -23,6 +23,12 @@ describe('resolveDeepLink', () => {
     it('경로 없는 스킴은 홈으로 해석한다', () => {
       expect(resolveDeepLink('recipio://')).toBe('https://recipio.kr/');
     });
+
+    it('경로의 대소문자를 보존한다', () => {
+      expect(resolveDeepLink('recipio://events/World-Recipes')).toBe(
+        'https://recipio.kr/events/World-Recipes'
+      );
+    });
   });
 
   describe('https 입력', () => {
@@ -63,6 +69,8 @@ describe('resolveDeepLink', () => {
       'recipio://ingest/e',
       'recipio://auth/callback?code=x',
       'https://recipio.kr/api/auth/login/google',
+      'recipio://API/auth/app-callback?code=attacker',
+      'recipio://OAuth2/authorization/kakao',
     ])('%s 를 거부한다', (url) => {
       expect(resolveDeepLink(url)).toBeNull();
     });
