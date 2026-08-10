@@ -21,14 +21,28 @@ const BLOCKED_PREFIXES = [
 // 공유 데이터는 App Group으로 따로 오므로 이 URL은 라우팅 대상이 아니다.
 const SHARE_EXTENSION_MARKER = 'dataurl=';
 
-const isBlockedPath = (pathname: string): boolean => {
-  // 백엔드가 대소문자를 어떻게 라우팅하든 이쪽에서 닫는다.
-  // 소문자화는 비교용일 뿐, 반환 URL의 경로 대소문자는 보존된다.
-  const lowered = pathname.toLowerCase();
-  return BLOCKED_PREFIXES.some(
-    (prefix) => lowered === prefix || lowered.startsWith(`${prefix}/`),
-  );
+/**
+ * 차단 접두사 비교용 경로를 만든다.
+ *
+ * 서버가 //api → /api 로 308 리다이렉트하고, new URL은 경로의 퍼센트
+ * 인코딩을 디코드하지 않는다. 둘 다 접기 전에 비교하면 차단이 무의미해진다.
+ * 여기서 만든 값은 비교에만 쓰고, 반환 URL의 경로는 원본 그대로 둔다.
+ */
+const toMatchablePath = (pathname: string): string | null => {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // 깨진 퍼센트 인코딩 — 무엇인지 판단할 수 없으면 거부한다.
+    return null;
+  }
+  return decoded.replace(/\/{2,}/g, '/').toLowerCase();
 };
+
+const isBlockedPath = (matchablePath: string): boolean =>
+  BLOCKED_PREFIXES.some(
+    (prefix) => matchablePath === prefix || matchablePath.startsWith(`${prefix}/`),
+  );
 
 /**
  * 외부에서 들어온 딥링크를 WebView에 넣어도 되는 URL로 변환한다.
@@ -50,14 +64,26 @@ export const resolveDeepLink = (raw: string): string | null => {
 
   if (url.protocol !== 'https:') return null;
 
+  // userinfo와 포트는 의도한 표면이 아니다. https://evil.com@recipio.kr/ 같은
+  // 형태가 통과하면 출력 URL에 그대로 남는다.
+  if (url.username || url.password || url.port) return null;
+
   // includes()가 아니라 정확 비교여야 한다. includes였다면
   // https://recipio.kr.evil.com 이 통과해 앱 안에서 피싱 페이지가 열린다.
-  if (url.hostname !== ALLOWED_HOSTNAME) return null;
+  // RN의 URL 폴리필은 Node와 달리 hostname을 소문자화하지 않을 수 있어
+  // 여기서 직접 낮춘다.
+  const hostname = url.hostname.toLowerCase();
+  if (hostname !== ALLOWED_HOSTNAME && hostname !== `www.${ALLOWED_HOSTNAME}`) {
+    return null;
+  }
 
-  if (isBlockedPath(url.pathname)) return null;
+  const matchablePath = toMatchablePath(url.pathname);
+  if (matchablePath === null) return null;
+  if (isBlockedPath(matchablePath)) return null;
 
-  // hostname과 달리 pathname은 대소문자가 보존되므로 낮춰서 비교한다.
-  if (url.pathname.toLowerCase().includes(SHARE_EXTENSION_MARKER)) return null;
+  // hostname과 달리 경로·쿼리는 대소문자가 보존되므로 낮춰서 비교한다.
+  // pathname만 보면 ?dataUrl=... 형태를 놓치므로 href 전체를 본다.
+  if (url.href.toLowerCase().includes(SHARE_EXTENSION_MARKER)) return null;
 
   return url.toString();
 };

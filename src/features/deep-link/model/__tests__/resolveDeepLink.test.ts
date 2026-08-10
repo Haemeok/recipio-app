@@ -57,6 +57,20 @@ describe('resolveDeepLink', () => {
         'https://recipio.kr/evil.com/x'
       );
     });
+
+    it('userinfo가 붙은 URL을 거부한다', () => {
+      expect(resolveDeepLink('https://evil.com@recipio.kr/x')).toBeNull();
+    });
+
+    it('포트가 붙은 URL을 거부한다', () => {
+      expect(resolveDeepLink('https://recipio.kr:8443/x')).toBeNull();
+    });
+
+    it('www 서브도메인을 허용한다', () => {
+      expect(resolveDeepLink('https://www.recipio.kr/events/world-recipes')).toBe(
+        'https://www.recipio.kr/events/world-recipes'
+      );
+    });
   });
 
   describe('차단 경로', () => {
@@ -71,6 +85,15 @@ describe('resolveDeepLink', () => {
       'https://recipio.kr/api/auth/login/google',
       'recipio://API/auth/app-callback?code=attacker',
       'recipio://OAuth2/authorization/kakao',
+      'recipio:///api/auth/app-callback?code=x',
+      'recipio:////api/auth/app-callback?code=x',
+      'recipio://\\api/auth/app-callback?code=x',
+      'recipio://x/..//api/auth/app-callback?code=x',
+      'https://recipio.kr//api/auth/app-callback?code=x',
+      'recipio://%61pi/auth/app-callback?code=x',
+      'recipio://api%2fauth/app-callback?code=x',
+      'recipio://x/../api/auth/app-callback?code=x',
+      'recipio://x/%2e%2e/api/auth/app-callback?code=x',
     ])('%s 를 거부한다', (url) => {
       expect(resolveDeepLink(url)).toBeNull();
     });
@@ -84,11 +107,27 @@ describe('resolveDeepLink', () => {
     it('expo-share-intent가 앱을 깨울 때 쓰는 링크를 거부한다', () => {
       expect(resolveDeepLink('recipio://dataUrl=abc123#text')).toBeNull();
     });
+
+    it('쿼리 형태의 dataUrl도 거부한다', () => {
+      expect(resolveDeepLink('recipio://?dataUrl=abc#text')).toBeNull();
+    });
   });
 
   describe('잘못된 입력', () => {
     it.each(['', 'not a url', 'ftp://recipio.kr/x'])('%s 를 거부한다', (url) => {
       expect(resolveDeepLink(url)).toBeNull();
+    });
+  });
+
+  describe('정상 경로 회귀 방지', () => {
+    it('한글 경로를 막지 않는다', () => {
+      const result = resolveDeepLink('recipio://recipes/김치찌개');
+      expect(result).toBe('https://recipio.kr/recipes/%EA%B9%80%EC%B9%98%EC%B0%8C%EA%B0%9C');
+    });
+
+    it('접두사와 앞부분만 겹치는 경로를 막지 않는다', () => {
+      expect(resolveDeepLink('recipio://apiary')).toBe('https://recipio.kr/apiary');
+      expect(resolveDeepLink('recipio://logins')).toBe('https://recipio.kr/logins');
     });
   });
 });
