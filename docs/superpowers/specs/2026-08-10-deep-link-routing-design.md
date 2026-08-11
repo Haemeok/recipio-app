@@ -159,7 +159,8 @@ which is not an allowed prefix, so it is rejected — never a foreign origin.
 
 ```
 src/shared/lib/webview-entry/      NEW — entry-URL queue (shared: share intent + deep link)
-    useWebViewEntry.ts
+    createEntryQueue.ts            pure state machine (testable)
+    useWebViewEntry.ts             thin wrapper: injects into the WebView
     index.ts
 
 src/features/deep-link/            NEW
@@ -172,15 +173,26 @@ FSD placement: `webview-entry` holds no business logic (it moves a string into a
 it belongs in `shared/lib` next to `cookie-backup` and `console-bridge`. `deep-link` is a user
 scenario, so it is a `features` slice, and it imports only from `shared`.
 
-### `useWebViewEntry({ webViewRef })`
+### `createEntryQueue({ navigate })` + `useWebViewEntry({ webViewRef })`
 
-Extracts `isWebViewReadyRef` / `pendingShareUrlRef` from `App.tsx` verbatim, no behavior change:
+Replaces the `isWebViewReadyRef` / `pendingShareUrlRef` pair inlined in `App.tsx`. The state
+machine is a pure factory so it can be unit-tested; the hook only knows how to inject.
 
-- `enqueue(url)` — if the WebView has finished its first load, `injectJavaScript` a
-  `window.location.href` assignment; otherwise store it in the pending ref.
-- `markReady()` — called once from `onLoadEnd`; flushes any pending URL.
-- Last-write-wins on the pending slot. A share intent and a deep link cannot both start a cold
-  launch, and if one arrives while another is pending, the newer intent is the right target.
+- `navigate(url)` returns `false` when there is no WebView to inject into.
+- `enqueue(url)` — deliver immediately if ready and delivery succeeds; otherwise hold it.
+- `markReady()` — called from `onLoadEnd`; delivers anything held, and **keeps holding it if
+  delivery fails**.
+- Last-write-wins on the single pending slot. A share intent and a deep link cannot both start a
+  cold launch, and if one arrives while another is pending, the newer intent is the right target.
+
+**`markReady` is deliberately not one-shot.** The original inline version returned early once
+ready, which stranded any URL enqueued while the WebView was unmounted — `App.tsx` swaps
+`MainWebView` for `OfflineScreen` whenever `isOffline` flips, and a deep link bringing the app to
+the foreground is exactly when `useNetworkStatus` re-evaluates. The URL sat in the ref forever and
+the user landed on home. Two regression tests pin this.
+
+**Delivery failure must not consume the pending URL.** `onLoadEnd` also fires on a *failed* load,
+so consuming first would discard a URL that was never delivered.
 
 Two consumers, one mechanism. Two separate pending refs would silently overwrite each other's
 injection.
@@ -191,7 +203,12 @@ injection.
   This is the currently-missing cold-start path. When the OS launches the app from a link, the URL
   is delivered before JS is running, so a listener registered later never sees it.
 - `Linking.addEventListener('url', …)` for the warm case; remove on unmount.
-- Guard against double-handling the initial URL if the listener also fires for it.
+- An `isActive` flag drops a `getInitialURL` promise that resolves after unmount.
+- `onUrl` is held in a ref and the effect subscribes once (`[]` deps). Depending on `onUrl`
+  identity would mean an inline lambda from a future caller re-runs `getInitialURL()` on every
+  render, re-injecting the cold-start URL and trapping the user on that page.
+- If both paths ever deliver the same URL, the cost is one duplicate navigation to a page already
+  being shown, so no de-duplication is warranted.
 
 ### `App.tsx`
 
@@ -222,6 +239,11 @@ query/hash preservation, Korean paths, and every bypass adversarial review produ
 `///api`, `\api`, `..//api`, `%61pi`, `%2561pi`, `api%2fauth`, `..%2fapi`, `events/..%2f..%2fapi`,
 uppercase variants, userinfo, port, and the `dataUrl=` share-extension URL in both path and query
 form.
+
+**Unit — `createEntryQueue`.** 7 cases covering ready/pending transitions, last-write-wins, no
+re-injection on later loads, and the two delivery-failure regressions above. The hook itself has
+no test: it would need a renderer dependency this repo does not have, which is why the state
+machine was split out.
 
 **Known limitation — the tests do not run the production `URL`.** On device, Expo installs
 `whatwg-url-without-unicode` as the global `URL`; Jest resolves the non-native module and gets
