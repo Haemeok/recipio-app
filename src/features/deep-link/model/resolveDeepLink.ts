@@ -26,9 +26,9 @@ const LOCALE_PREFIXES = ['/en', '/ja'] as const;
 const SHARE_EXTENSION_MARKER = 'dataurl=';
 
 /**
- * 차단 접두사 비교용 경로를 만든다.
+ * 허용 경로 비교용으로 정규화한 경로를 만든다.
  *
- * 서버가 //api → /api 로 308 리다이렉트하고, new URL은 경로의 퍼센트
+ * 서버가 //events → /events 로 308 리다이렉트하고, new URL은 경로의 퍼센트
  * 인코딩을 디코드하지 않는다. 둘 다 접기 전에 비교하면 필터가 무의미해진다.
  * 여기서 만든 값은 비교에만 쓰고, 반환 URL의 경로는 원본 그대로 둔다.
  */

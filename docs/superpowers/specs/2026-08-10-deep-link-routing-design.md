@@ -65,37 +65,34 @@ URL and hand it to the WebView**.
 The injection mechanism already exists and is proven: the share-intent cold-start path in
 `App.tsx:39-56`. This design extracts it so deep links reuse it rather than duplicating it.
 
-## Path policy — user-facing pages only
+## Path policy — allowlist
 
-`Capstone-frontend/vercel.json` and `next.config.ts` reverse-proxy large parts of `recipio.kr`
-to the backend. These are not pages:
-
-```
-/api/*      → https://api.recipio.kr/api/*   (except /api/bff/*)
-/oauth2/*   → https://api.recipio.kr/oauth2/*
-/login/*    → https://api.recipio.kr/login/*
-/ws/*       → websocket
-/ingest/*   → PostHog
-```
-
-The entire social-login flow lives under `/api/*`:
+Anyone can send the app a `recipio://` link, and whatever this function returns is injected into
+the authenticated WebView. `recipio://api/auth/app-callback?code=<attacker>` is an attempt to
+force a session, so path filtering is a **security requirement, not tidiness**. The social-login
+flow lives entirely under `/api/*`:
 
 ```
 start:    https://recipio.kr/api/auth/login/{google,apple,naver,kakao}?platform=app
 callback: https://recipio.kr/api/auth/app-callback?code=…&diagId=…
 ```
 
-Blocking these is a **security requirement, not tidiness**. Anyone can send the app a
-`recipio://` link. Without the block, `recipio://api/auth/app-callback?code=<attacker>` would be
-injected straight into the authenticated WebView — an attempt to force a session. The same
-applies to any backend endpoint reachable under `/api/`.
+This started as a blocklist of the reverse-proxy prefixes (`/api`, `/oauth2`, `/login`, `/ws`,
+`/ingest`). Adversarial review broke it three times — `//api` (the server 308-redirects that back
+to `/api` with the query intact), `%61pi`, then `%2561pi` — each a different way around the same
+list. It was replaced with an allowlist, which collapses the whole class: a disguised `/api`
+simply is not `/events`.
 
-**Blocked prefixes (single source of truth, enforced by `resolveDeepLink`):**
-`/api/`, `/oauth2/`, `/login/`, `/ws/`, `/ingest/`, `/auth/callback`.
-Everything else is allowed.
+**Allowed prefixes:** `/events`, `/recipes`, `/curation`, `/recipe-books`, `/magazine`,
+`/search`, plus `/` (home). An optional `/en` or `/ja` locale prefix is stripped before the
+check — the web serves localized routes, and omitting this would silently break links to English
+and Japanese pages.
 
-`/auth/callback` is blocked for a different reason: it is the normalized form of the OAuth deep
-link, and `social-auth` must remain its sole owner.
+Everything else is rejected, including `/api`, `/oauth2`, `/login`, `/admin`, `/cart`,
+`/notifications`, and `/auth/callback` (which `social-auth` must remain the sole owner of).
+
+Adding a page to the list needs a code change and a new build. That is the cost of the approach,
+accepted deliberately.
 
 ## `resolveDeepLink` — the security boundary
 
@@ -120,26 +117,43 @@ https://recipio.kr/recipes/123  → unchanged
 
 | # | Check | On failure |
 |---|-------|-----------|
-| 1 | If it starts with `recipio://`, replace that prefix with `https://recipio.kr/` | — |
+| 1 | If it starts with `recipio://` (case-insensitive), replace that prefix with `https://recipio.kr/` | — |
 | 2 | `new URL(normalized)` | `null` |
 | 3 | `protocol === 'https:'` | `null` |
-| 4 | `hostname === 'recipio.kr'` — exact equality (`URL` already lowercases hostname) | `null` |
-| 5 | `pathname` starts with a blocked prefix | `null` |
-| 6 | `pathname` contains `dataurl=`, compared case-insensitively (`URL` does **not** normalize pathname case) | `null` |
-| 7 | Return `url.toString()` — `search` and `hash` preserved | — |
+| 4 | `username`, `password`, `port` all empty | `null` |
+| 5 | `hostname.toLowerCase()` equals `recipio.kr` or `www.recipio.kr` — exact equality | `null` |
+| 6 | Normalize the path for comparison: `decodeURIComponent` → collapse runs of `/` → lowercase; reject if decoding throws or a `.`/`..` segment survives | `null` |
+| 7 | Normalized path (locale prefix stripped) matches an allowed prefix | `null` |
+| 8 | `href` contains `dataurl=`, compared case-insensitively | `null` |
+| 9 | Return `url.toString()` — original case, encoding, `search` and `hash` preserved | — |
 
-**Step 4 must be an exact hostname comparison.** `includes('recipio.kr')` would admit
+**Step 5 must be an exact hostname comparison.** `includes('recipio.kr')` would admit
 `https://recipio.kr.evil.com`, letting any link render a phishing page inside our app chrome.
 `INTERNAL_DOMAINS` in `src/shared/config/webview.ts:46` uses `includes()`; it is the WebView
-navigation gate, a different and looser boundary. Do not reuse it here.
+navigation gate, a different and looser boundary. Do not reuse it here. `hostname` is lowercased
+explicitly because the React Native `URL` polyfill does not normalize case the way Node's does.
 
-**Step 6** filters the URL `expo-share-intent`'s iOS Share Extension uses to wake the host app
+**Step 6 order matters.** Decode first, then collapse slashes. Reversed, `/%2f%2fapi/…` slips
+through: at collapse time there is no ASCII `/` yet, and decoding afterwards leaves `//api`.
+
+**Step 6 rejects `.`/`..` rather than resolving them.** `new URL` already resolves genuine dot
+segments, so any that appear only after decoding were hidden behind `%2f` to escape an allowed
+prefix — `recipio://events/..%2f..%2fapi/auth/app-callback` passes the allowlist on `/events/`
+but walks up to `/api`. Legitimate links have no reason to contain them.
+
+**Percent-encoding is decoded, not rejected.** Korean paths (`/recipes/김치찌개`) arrive as
+`%EA%B9%80…`, so refusing `%` outright would break normal URLs. A malformed sequence that throws
+is rejected, which also means a literal unescaped `%` in a hand-written link is refused — a
+regression test pins that.
+
+**Step 8** filters the URL `expo-share-intent`'s iOS Share Extension uses to wake the host app
 (`recipio://dataUrl=<key>#<type>`, see `ShareExtensionViewController.swift:481`). Share payloads
 travel via the App Group, not the URL, so the router must ignore it or it will fight the
-share-intent flow on every iOS share.
+share-intent flow on every iOS share. The allowlist already rejects the path form; the check is
+kept so the interaction reads as intentional rather than accidental.
 
-**Fails safe:** a hostile `recipio://evil.com/x` normalizes to `https://recipio.kr/evil.com/x` —
-a 404 on our own domain, never a foreign origin.
+**Fails safe:** a hostile `recipio://evil.com/x` normalizes to `https://recipio.kr/evil.com/x`,
+which is not an allowed prefix, so it is rejected — never a foreign origin.
 
 ## Structure
 
@@ -191,7 +205,7 @@ useDeepLink({ onUrl: enqueue });
 ```
 
 The existing `social-auth` `Linking` listener stays untouched. Two listeners coexist fine —
-`social-auth` handles `auth/callback`, `deep-link` blocks it.
+`social-auth` handles `auth/callback`, and the allowlist keeps `deep-link` off it.
 
 ### Invalid-link behavior
 
@@ -201,19 +215,28 @@ required behaviors fall out with no explicit branch.
 
 ## Testing
 
-**Unit — `resolveDeepLink`.** Test infrastructure does not exist in this repo yet; add
-`jest` + `jest-expo` + `@types/jest`, a `test` script, and `moduleNameMapper` for the `@/*` → `src/*`
-alias from `tsconfig.json`. Cases: custom scheme with path/query/hash; the in-app event URL; https
-passthrough; each blocked prefix; `recipio://api/auth/app-callback?code=x`; the `dataUrl=`
-share-extension URL; a foreign host; the `recipio.kr.evil.com` suffix attack; malformed input;
-bare `recipio://`.
+**Unit — `resolveDeepLink`.** Test infrastructure did not exist in this repo; `jest` +
+`jest-expo` + `@types/jest` were added with a `test` script and a `moduleNameMapper` for the
+`@/*` → `src/*` alias from `tsconfig.json`. 57 cases cover each allowed prefix, locale prefixes,
+query/hash preservation, Korean paths, and every bypass adversarial review produced: `//api`,
+`///api`, `\api`, `..//api`, `%61pi`, `%2561pi`, `api%2fauth`, `..%2fapi`, `events/..%2f..%2fapi`,
+uppercase variants, userinfo, port, and the `dataUrl=` share-extension URL in both path and query
+form.
+
+**Known limitation — the tests do not run the production `URL`.** On device, Expo installs
+`whatwg-url-without-unicode` as the global `URL`; Jest resolves the non-native module and gets
+Node's. Review cross-ran 43 vectors through both implementations and found no divergence in
+outcome, and the one behavioral difference found earlier (Node lowercases `hostname`, the
+polyfill does not) is now handled explicitly in step 5. Closing this properly means a
+`setupFiles` entry pointing at `expo/src/winter/url`, which resolves under Jest but not Node.
+Deferred as a follow-up, not a release blocker.
 
 **Manual — dev client:**
 ```
 npx uri-scheme open "recipio://events/world-recipes" --ios
 npx uri-scheme open "recipio://events/world-recipes" --android
 ```
-Verify warm and cold launch, and that a blocked path lands on home.
+Verify warm and cold launch, and that a path outside the allowlist lands on home.
 
 **Regression:** social login on both platforms, and a YouTube share from cold and warm start —
 both share the entry queue being refactored.
