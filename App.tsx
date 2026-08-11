@@ -21,6 +21,8 @@ import { useWebViewNavState } from '@/features/webview-nav-state';
 import { useAndroidBackHandler } from '@/features/android-back';
 import { useKeyboardBridge } from '@/features/keyboard-bridge';
 import { MainWebView } from '@/widgets/main-webview';
+import { useWebViewEntry } from '@/shared/lib/webview-entry';
+import { useDeepLink } from '@/features/deep-link';
 
 function AppContent() {
   const insets = useSafeAreaInsets();
@@ -34,26 +36,15 @@ function AppContent() {
   useCookieSnapshotTimer(sendToWebView);
   const { shareTargetUrl, clearShareTarget } = useShareIntent();
 
-  // WebView 첫 로드 완료 여부. cold-start 공유는 WebView가 아직 준비 전이라
-  // injectJavaScript가 소실되므로 준비되면 꺼내 쓸 수 있도록 ref에 대기시킨다.
-  const isWebViewReadyRef = useRef(false);
-  const pendingShareUrlRef = useRef<string | null>(null);
+  const { enqueue, markReady } = useWebViewEntry({ webViewRef });
+
+  useDeepLink({ onUrl: enqueue });
 
   useEffect(() => {
     if (!shareTargetUrl) return;
-
-    if (isWebViewReadyRef.current && webViewRef.current) {
-      // Warm share: 이미 떠 있는 WebView에 주입
-      webViewRef.current.injectJavaScript(
-        `window.location.href = ${JSON.stringify(shareTargetUrl)}; true;`
-      );
-    } else {
-      // Cold start: 첫 로드 완료 시점에 주입하도록 대기
-      pendingShareUrlRef.current = shareTargetUrl;
-    }
-
+    enqueue(shareTargetUrl);
     clearShareTarget();
-  }, [shareTargetUrl, clearShareTarget]);
+  }, [shareTargetUrl, clearShareTarget, enqueue]);
 
   const { isOffline, refresh: refreshNetwork } = useNetworkStatus();
   const { sendAppContext } = useAnalyticsBridge(sendToWebView);
@@ -68,18 +59,9 @@ function AppContent() {
   // URL 로드 요청 처리 — createNavigationGate factory로 생성
   const handleShouldStartLoadWithRequest = createNavigationGate({ handleSocialLogin });
 
-  // WebView 로드 완료 시 알림 권한 상태 전송 + cold-start 공유 URL 대기분 처리
+  // WebView 로드 완료 시 진입 URL 대기분 처리 + 알림 권한 상태 전송
   const handleWebViewLoadEnd = async () => {
-    if (!isWebViewReadyRef.current) {
-      isWebViewReadyRef.current = true;
-      const pending = pendingShareUrlRef.current;
-      if (pending) {
-        pendingShareUrlRef.current = null;
-        webViewRef.current?.injectJavaScript(
-          `window.location.href = ${JSON.stringify(pending)}; true;`
-        );
-      }
-    }
+    markReady();
 
     void sendAppContext();
 
