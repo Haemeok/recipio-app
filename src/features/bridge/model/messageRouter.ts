@@ -1,6 +1,7 @@
 import type { BridgeMessage, BridgeMessageType } from "@/shared/types";
 import {
   hapticHandler,
+  imageActionHandler,
   shareHandler,
   pushTokenHandler,
   pickImageHandler,
@@ -21,6 +22,7 @@ const handlers: Partial<Record<BridgeMessageType, BridgeHandler>> = {
   NOTIFICATION: notificationHandler,
   REQUEST_REVIEW: reviewHandler,
   AUTH_STATE_CHANGED: authStateHandler,
+  IMAGE_ACTION: imageActionHandler,
 };
 
 export const messageRouter = {

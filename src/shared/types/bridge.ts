@@ -10,6 +10,7 @@ export type BridgeMessageType =
   | "HAPTIC"
   | "NAVIGATION"
   | "SHARE"
+  | "IMAGE_ACTION"
   | "STORAGE"
   | "REQUEST_PUSH_TOKEN"
   | "PICK_IMAGE"
@@ -29,7 +30,8 @@ export type BridgeResponseType =
   | "REVIEW_ERROR"
   | "AUTH_DIAG"
   | "KEYBOARD_STATE"
-  | "APP_CONTEXT";
+  | "APP_CONTEXT"
+  | "IMAGE_ACTION_RESULT";
 
 export type BridgeMessage<T = unknown> = {
   type: BridgeMessageType;
@@ -44,6 +46,32 @@ export type SharePayload = {
   title?: string;
   text?: string;
   url?: string;
+};
+
+export type NativeImageAction = "saveImage" | "shareImage";
+
+export type NativeImageActionErrorCode =
+  | "INVALID_PAYLOAD"
+  | "FILE_WRITE_FAILED"
+  | "PHOTO_SAVE_FAILED"
+  | "SHARE_UNAVAILABLE"
+  | "SHARE_FAILED";
+
+export type ImageActionPayload = {
+  v: 1;
+  actionId: string;
+  action: NativeImageAction;
+  fileName: string;
+  mimeType: "image/png";
+  base64: string;
+};
+
+export type ImageActionResultPayload = {
+  v: 1;
+  actionId: string;
+  action: NativeImageAction;
+  status: "accepted" | "saved" | "presented" | "failed";
+  errorCode?: NativeImageActionErrorCode;
 };
 
 export type PushTokenPayload = {

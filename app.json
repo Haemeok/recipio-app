@@ -20,6 +20,7 @@
       "infoPlist": {
         "NSCameraUsageDescription": "음식 사진을 촬영하여 레시피에 추가하기 위해 카메라 접근이 필요합니다.",
         "NSPhotoLibraryUsageDescription": "갤러리에서 음식 사진을 선택하여 레시피에 추가하기 위해 사진 라이브러리 접근이 필요합니다.",
+        "NSPhotoLibraryAddUsageDescription": "요리 기록 이미지를 사진 앱에 저장하기 위해 접근이 필요합니다.",
         "NSUserNotificationsUsageDescription": "새로운 레시피 추천과 요리 알림을 받기 위해 알림 권한이 필요합니다.",
         "ITSAppUsesNonExemptEncryption": false
       },
@@ -59,6 +60,14 @@
     },
     "plugins": [
       "expo-web-browser",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "요리 사진을 선택하기 위해 사진 보관함 접근이 필요합니다.",
+          "savePhotosPermission": "요리 기록 이미지를 사진 앱에 저장하기 위해 접근이 필요합니다.",
+          "granularPermissions": []
+        }
+      ],
       [
         "expo-notifications",
         {
