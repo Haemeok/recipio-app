@@ -1,13 +1,12 @@
 import * as FileSystem from "expo-file-system/legacy";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import type { RefObject } from "react";
-import { PixelRatio, type View } from "react-native";
+import type { View } from "react-native";
 import { captureRef, releaseCapture } from "react-native-view-shot";
 
 import type { NativeCaptureImageActionPayload } from "@/shared/types";
 
 const OUTPUT_SIZE = 1080;
-const MAX_CAPTURE_DIMENSION = 4096;
 
 export class NativeImageCaptureError extends Error {}
 
@@ -25,16 +24,6 @@ export const captureNativeImage = async (
     throw new NativeImageCaptureError();
   }
 
-  const maxViewportDimension = Math.max(
-    payload.capture.viewport.width,
-    payload.capture.viewport.height
-  );
-  const scale = Math.min(
-    PixelRatio.get(),
-    MAX_CAPTURE_DIMENSION / maxViewportDimension
-  );
-  const captureWidth = Math.round(payload.capture.viewport.width * scale);
-  const captureHeight = Math.round(payload.capture.viewport.height * scale);
   let captureUri: string | null = null;
   let manipulatedUri: string | null = null;
   let exportUri: string | null = null;
@@ -60,13 +49,14 @@ export const captureNativeImage = async (
     captureUri = await captureRef(captureTarget, {
       format: "png",
       result: "tmpfile",
-      width: captureWidth,
-      height: captureHeight,
     });
+    const sourceImage = await ImageManipulator.manipulate(
+      captureUri
+    ).renderAsync();
     const cropRect = getPixelCropRect(
       payload,
-      captureWidth,
-      captureHeight
+      sourceImage.width,
+      sourceImage.height
     );
     const manipulator = ImageManipulator.manipulate(captureUri);
     manipulator.crop(cropRect).resize({

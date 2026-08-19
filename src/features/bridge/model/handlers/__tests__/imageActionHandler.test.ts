@@ -2,7 +2,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import { ImageManipulator } from "expo-image-manipulator";
 import * as MediaLibrary from "expo-media-library";
 import * as Sharing from "expo-sharing";
-import { PixelRatio, type View } from "react-native";
+import type { View } from "react-native";
 import { captureRef, releaseCapture } from "react-native-view-shot";
 
 import type {
@@ -110,7 +110,6 @@ const expectResult = (
 describe("imageActionHandler", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.spyOn(PixelRatio, "get").mockReturnValue(3);
     jest.mocked(FileSystem.writeAsStringAsync).mockResolvedValue();
     jest.mocked(FileSystem.copyAsync).mockResolvedValue();
     jest.mocked(FileSystem.deleteAsync).mockResolvedValue();
@@ -120,7 +119,10 @@ describe("imageActionHandler", () => {
     jest.mocked(captureRef).mockResolvedValue("file:///cache/webview.png");
     mockCrop.mockReturnValue(mockManipulatorContext);
     mockResize.mockReturnValue(mockManipulatorContext);
-    mockRenderAsync.mockResolvedValue({ saveAsync: mockSaveAsync });
+    mockRenderAsync.mockReset();
+    mockRenderAsync
+      .mockResolvedValueOnce({ width: 3510, height: 6300 })
+      .mockResolvedValueOnce({ saveAsync: mockSaveAsync });
     mockSaveAsync.mockResolvedValue({
       uri: "file:///cache/cropped.png",
       width: 1080,
@@ -209,17 +211,15 @@ describe("imageActionHandler", () => {
     expect(captureRef).toHaveBeenCalledWith(captureTarget, {
       format: "png",
       result: "tmpfile",
-      width: 1170,
-      height: 2100,
     });
     expect(ImageManipulator.manipulate).toHaveBeenCalledWith(
       "file:///cache/webview.png"
     );
     expect(mockCrop).toHaveBeenCalledWith({
-      originX: 135,
-      originY: 360,
-      width: 900,
-      height: 900,
+      originX: 405,
+      originY: 1080,
+      width: 2700,
+      height: 2700,
     });
     expect(mockResize).toHaveBeenCalledWith({ width: 1080, height: 1080 });
     expect(FileSystem.copyAsync).toHaveBeenCalledWith({
@@ -236,26 +236,6 @@ describe("imageActionHandler", () => {
       status: "saved",
     });
     expect(releaseCapture).toHaveBeenCalledWith("file:///cache/webview.png");
-  });
-
-  it("v2 캡처는 고밀도 기기에서도 전체 비트맵 한 변을 4096px 이하로 제한합니다", async () => {
-    jest.mocked(PixelRatio.get).mockReturnValue(10);
-    // `as` permitted: Jest에서는 네이티브 View를 만들 수 없고 captureRef는 호출 전에 mock됩니다.
-    const captureTarget = {} as View;
-    const nativeCaptureContext = {
-      ...context,
-      captureTargetRef: { current: captureTarget },
-    };
-
-    await imageActionHandler.handle(
-      createNativeCaptureMessage("saveImage"),
-      nativeCaptureContext
-    );
-
-    expect(captureRef).toHaveBeenCalledWith(
-      captureTarget,
-      expect.objectContaining({ width: 2282, height: 4096 })
-    );
   });
 
   it.each([
