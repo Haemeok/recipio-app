@@ -1,6 +1,6 @@
 import { useRef, useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Platform } from 'react-native';
+import { StyleSheet, Platform, type View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { WebView } from 'react-native-webview';
 import { useBridge } from '@/features/bridge';
@@ -27,7 +27,11 @@ import { useDeepLink } from '@/features/deep-link';
 function AppContent() {
   const insets = useSafeAreaInsets();
   const webViewRef = useRef<WebView>(null);
-  const { onMessage, sendToWebView } = useBridge({ webViewRef });
+  const captureTargetRef = useRef<View>(null);
+  const { onMessage, sendToWebView } = useBridge({
+    webViewRef,
+    captureTargetRef,
+  });
   useKeyboardBridge(sendToWebView);
   const { handleSocialLogin } = useSocialAuth({
     webViewRef,
@@ -94,6 +98,7 @@ function AppContent() {
         {__DEV__ && <DebugOverlay webViewRef={webViewRef} sendToWebView={sendToWebView} />}
         <MainWebView
           ref={webViewRef}
+          captureTargetRef={captureTargetRef}
           onMessage={onMessage}
           onNavigationStateChange={onNavigationStateChange}
           onShouldStartLoadWithRequest={handleShouldStartLoadWithRequest}

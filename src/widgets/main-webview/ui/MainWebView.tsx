@@ -1,6 +1,6 @@
-import { StyleSheet } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { forwardRef } from 'react';
-import type { ForwardedRef } from 'react';
+import type { ForwardedRef, RefObject } from 'react';
 import { WebView } from 'react-native-webview';
 import type {
   WebViewMessageEvent,
@@ -12,6 +12,7 @@ import { WEBVIEW_BASE_URL } from '@/shared/config';
 import { CONSOLE_BRIDGE_SCRIPT } from '@/shared/lib/console-bridge';
 
 interface MainWebViewProps {
+  captureTargetRef: RefObject<View | null>;
   onMessage: (event: WebViewMessageEvent) => void;
   onNavigationStateChange: (navState: WebViewNavigation) => void;
   onShouldStartLoadWithRequest: (request: ShouldStartLoadRequest) => boolean;
@@ -23,6 +24,7 @@ interface MainWebViewProps {
 export const MainWebView = forwardRef(
   (
     {
+      captureTargetRef,
       onMessage,
       onNavigationStateChange,
       onShouldStartLoadWithRequest,
@@ -31,26 +33,28 @@ export const MainWebView = forwardRef(
     ref: ForwardedRef<WebView>,
   ) => {
     return (
-      <WebView
-        ref={ref}
-        allowsLinkPreview={false}
-        source={{ uri: WEBVIEW_BASE_URL }}
-        style={styles.webview}
-        javaScriptEnabled
-        domStorageEnabled
-        sharedCookiesEnabled
-        thirdPartyCookiesEnabled
-        allowsInlineMediaPlayback
-        mediaPlaybackRequiresUserAction={false}
-        allowsBackForwardNavigationGestures
-        showsVerticalScrollIndicator={false}
-        showsHorizontalScrollIndicator={false}
-        injectedJavaScript={CONSOLE_BRIDGE_SCRIPT}
-        onMessage={onMessage}
-        onNavigationStateChange={onNavigationStateChange}
-        onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
-        onLoadEnd={onLoadEnd}
-      />
+      <View ref={captureTargetRef} collapsable={false} style={styles.webview}>
+        <WebView
+          ref={ref}
+          allowsLinkPreview={false}
+          source={{ uri: WEBVIEW_BASE_URL }}
+          style={styles.webview}
+          javaScriptEnabled
+          domStorageEnabled
+          sharedCookiesEnabled
+          thirdPartyCookiesEnabled
+          allowsInlineMediaPlayback
+          mediaPlaybackRequiresUserAction={false}
+          allowsBackForwardNavigationGestures
+          showsVerticalScrollIndicator={false}
+          showsHorizontalScrollIndicator={false}
+          injectedJavaScript={CONSOLE_BRIDGE_SCRIPT}
+          onMessage={onMessage}
+          onNavigationStateChange={onNavigationStateChange}
+          onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
+          onLoadEnd={onLoadEnd}
+        />
+      </View>
     );
   },
 );

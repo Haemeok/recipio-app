@@ -1,6 +1,9 @@
 import * as FileSystem from "expo-file-system/legacy";
+import { ImageManipulator } from "expo-image-manipulator";
 import * as MediaLibrary from "expo-media-library";
 import * as Sharing from "expo-sharing";
+import { PixelRatio, type View } from "react-native";
+import { captureRef, releaseCapture } from "react-native-view-shot";
 
 import type {
   BridgeMessage,
@@ -15,7 +18,25 @@ jest.mock("expo-file-system/legacy", () => ({
   cacheDirectory: "file:///cache/",
   EncodingType: { Base64: "base64" },
   writeAsStringAsync: jest.fn(),
+  copyAsync: jest.fn(),
   deleteAsync: jest.fn(),
+}));
+
+const mockCrop = jest.fn();
+const mockResize = jest.fn();
+const mockSaveAsync = jest.fn();
+const mockRenderAsync = jest.fn();
+const mockManipulatorContext = {
+  crop: mockCrop,
+  resize: mockResize,
+  renderAsync: mockRenderAsync,
+};
+
+jest.mock("expo-image-manipulator", () => ({
+  ImageManipulator: {
+    manipulate: jest.fn(() => mockManipulatorContext),
+  },
+  SaveFormat: { PNG: "png" },
 }));
 
 jest.mock("expo-media-library", () => ({
@@ -27,9 +48,15 @@ jest.mock("expo-sharing", () => ({
   shareAsync: jest.fn(),
 }));
 
+jest.mock("react-native-view-shot", () => ({
+  captureRef: jest.fn(),
+  releaseCapture: jest.fn(),
+}));
+
 const sendToWebView = jest.fn();
 const context: HandlerContext = {
   webViewRef: { current: null },
+  captureTargetRef: { current: null },
   sendToWebView,
 };
 
@@ -47,6 +74,26 @@ const createMessage = (
   },
 });
 
+const createNativeCaptureMessage = (
+  action: ImageActionPayload["action"]
+): BridgeMessage<ImageActionPayload> =>
+  JSON.parse(
+    JSON.stringify({
+      type: "IMAGE_ACTION",
+      payload: {
+        v: 2,
+        actionId: "action-2",
+        action,
+        fileName: "recipio-cooking-record-2026-08.png",
+        mimeType: "image/png",
+        capture: {
+          viewport: { width: 390, height: 700 },
+          rect: { x: 45, y: 120, width: 300, height: 300 },
+        },
+      },
+    })
+  );
+
 const expectResult = (
   status: ImageActionResultPayload["status"],
   errorCode?: ImageActionResultPayload["errorCode"]
@@ -63,11 +110,26 @@ const expectResult = (
 describe("imageActionHandler", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.spyOn(PixelRatio, "get").mockReturnValue(3);
     jest.mocked(FileSystem.writeAsStringAsync).mockResolvedValue();
+    jest.mocked(FileSystem.copyAsync).mockResolvedValue();
     jest.mocked(FileSystem.deleteAsync).mockResolvedValue();
     jest.mocked(MediaLibrary.saveToLibraryAsync).mockResolvedValue();
     jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(true);
     jest.mocked(Sharing.shareAsync).mockResolvedValue();
+    jest.mocked(captureRef).mockResolvedValue("file:///cache/webview.png");
+    mockCrop.mockReturnValue(mockManipulatorContext);
+    mockResize.mockReturnValue(mockManipulatorContext);
+    mockRenderAsync.mockResolvedValue({ saveAsync: mockSaveAsync });
+    mockSaveAsync.mockResolvedValue({
+      uri: "file:///cache/cropped.png",
+      width: 1080,
+      height: 1080,
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it("saveImage 요청을 받은 즉시 accepted를 보내고 PNG를 사진 앱에 저장합니다", async () => {
@@ -129,6 +191,71 @@ describe("imageActionHandler", () => {
     );
     expectResult("presented");
     expect(MediaLibrary.saveToLibraryAsync).not.toHaveBeenCalled();
+  });
+
+  it("v2 저장 요청은 WebView의 카드 영역을 1080 PNG로 잘라 사진 앱에 저장합니다", async () => {
+    // `as` permitted: Jest에서는 네이티브 View를 만들 수 없고 captureRef는 호출 전에 mock됩니다.
+    const captureTarget = {} as View;
+    const nativeCaptureContext = {
+      ...context,
+      captureTargetRef: { current: captureTarget },
+    };
+
+    await imageActionHandler.handle(
+      createNativeCaptureMessage("saveImage"),
+      nativeCaptureContext
+    );
+
+    expect(captureRef).toHaveBeenCalledWith(captureTarget, {
+      format: "png",
+      result: "tmpfile",
+      width: 1170,
+      height: 2100,
+    });
+    expect(ImageManipulator.manipulate).toHaveBeenCalledWith(
+      "file:///cache/webview.png"
+    );
+    expect(mockCrop).toHaveBeenCalledWith({
+      originX: 135,
+      originY: 360,
+      width: 900,
+      height: 900,
+    });
+    expect(mockResize).toHaveBeenCalledWith({ width: 1080, height: 1080 });
+    expect(FileSystem.copyAsync).toHaveBeenCalledWith({
+      from: "file:///cache/cropped.png",
+      to: "file:///cache/action-2-recipio-cooking-record-2026-08.png",
+    });
+    expect(MediaLibrary.saveToLibraryAsync).toHaveBeenCalledWith(
+      "file:///cache/action-2-recipio-cooking-record-2026-08.png"
+    );
+    expect(sendToWebView).toHaveBeenCalledWith("IMAGE_ACTION_RESULT", {
+      v: 1,
+      actionId: "action-2",
+      action: "saveImage",
+      status: "saved",
+    });
+    expect(releaseCapture).toHaveBeenCalledWith("file:///cache/webview.png");
+  });
+
+  it("v2 캡처는 고밀도 기기에서도 전체 비트맵 한 변을 4096px 이하로 제한합니다", async () => {
+    jest.mocked(PixelRatio.get).mockReturnValue(10);
+    // `as` permitted: Jest에서는 네이티브 View를 만들 수 없고 captureRef는 호출 전에 mock됩니다.
+    const captureTarget = {} as View;
+    const nativeCaptureContext = {
+      ...context,
+      captureTargetRef: { current: captureTarget },
+    };
+
+    await imageActionHandler.handle(
+      createNativeCaptureMessage("saveImage"),
+      nativeCaptureContext
+    );
+
+    expect(captureRef).toHaveBeenCalledWith(
+      captureTarget,
+      expect.objectContaining({ width: 2282, height: 4096 })
+    );
   });
 
   it.each([

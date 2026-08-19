@@ -3,6 +3,7 @@ import * as MediaLibrary from "expo-media-library";
 import * as Sharing from "expo-sharing";
 
 import type {
+  Base64ImageActionPayload,
   ImageActionPayload,
   ImageActionResultPayload,
   NativeImageAction,
@@ -10,6 +11,10 @@ import type {
 } from "@/shared/types";
 
 import type { BridgeHandler, HandlerContext } from "./types";
+import {
+  captureNativeImage,
+  NativeImageCaptureError,
+} from "./nativeImageCapture";
 
 const PNG_FILE_NAME_PATTERN = /^[A-Za-z0-9._-]+\.png$/;
 const ACTION_ID_PATTERN = /^[A-Za-z0-9-]+$/;
@@ -42,14 +47,14 @@ const processImageAction = async (
   payload: ImageActionPayload,
   context: HandlerContext
 ): Promise<void> => {
-  let uri: string | null = null;
+  let preparedImage: { uri: string; cleanup: () => Promise<void> } | null = null;
   try {
-    uri = await writeImageFile(payload);
+    preparedImage = await prepareImageFile(payload, context);
     if (payload.action === "saveImage") {
-      await MediaLibrary.saveToLibraryAsync(uri);
+      await MediaLibrary.saveToLibraryAsync(preparedImage.uri);
       sendResult(context, payload, "saved");
     } else {
-      await shareImageFile(uri, payload.mimeType);
+      await shareImageFile(preparedImage.uri, payload.mimeType);
       sendResult(context, payload, "presented");
     }
   } catch (error) {
@@ -60,16 +65,27 @@ const processImageAction = async (
       getOperationErrorCode(error, payload.action)
     );
   } finally {
-    if (uri) {
-      await FileSystem.deleteAsync(uri, { idempotent: true }).catch(
-        () => undefined
-      );
-    }
+    await preparedImage?.cleanup();
   }
 };
 
+const prepareImageFile = async (
+  payload: ImageActionPayload,
+  context: HandlerContext
+): Promise<{ uri: string; cleanup: () => Promise<void> }> => {
+  if (payload.v === 2) {
+    return captureNativeImage(payload, context.captureTargetRef);
+  }
+  const uri = await writeImageFile(payload);
+  return {
+    uri,
+    cleanup: () =>
+      FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined),
+  };
+};
+
 const writeImageFile = async (
-  payload: ImageActionPayload
+  payload: Base64ImageActionPayload
 ): Promise<string> => {
   if (!FileSystem.cacheDirectory) {
     throw new ImageActionOperationError("FILE_WRITE_FAILED");
@@ -104,33 +120,75 @@ const parseImageActionPayload = (
 ): ImageActionPayload | null => {
   if (
     !isObject(value) ||
-    value.v !== 1 ||
+    (value.v !== 1 && value.v !== 2) ||
     typeof value.actionId !== "string" ||
     !ACTION_ID_PATTERN.test(value.actionId) ||
-    (value.action !== "saveImage" && value.action !== "shareImage") ||
+    !isNativeImageAction(value.action) ||
     typeof value.fileName !== "string" ||
     !PNG_FILE_NAME_PATTERN.test(value.fileName) ||
-    value.mimeType !== "image/png" ||
-    typeof value.base64 !== "string" ||
-    value.base64.length === 0
+    value.mimeType !== "image/png"
   ) {
+    return null;
+  }
+  const mimeType: "image/png" = "image/png";
+  const commonPayload = {
+    actionId: value.actionId,
+    action: value.action,
+    fileName: value.fileName,
+    mimeType,
+  };
+  if (value.v === 2) {
+    if (!isObject(value.capture)) return null;
+    const { viewport, rect } = value.capture;
+    if (!isSize(viewport) || !isRect(rect)) return null;
+    if (
+      rect.x + rect.width > viewport.width ||
+      rect.y + rect.height > viewport.height
+    ) {
+      return null;
+    }
+    return {
+      v: 2,
+      ...commonPayload,
+      capture: { viewport, rect },
+    };
+  }
+  if (typeof value.base64 !== "string" || value.base64.length === 0) {
     return null;
   }
   return {
     v: 1,
-    actionId: value.actionId,
-    action: value.action,
-    fileName: value.fileName,
-    mimeType: "image/png",
+    ...commonPayload,
     base64: value.base64,
   };
 };
+
+const isSize = (value: unknown): value is { width: number; height: number } =>
+  isObject(value) &&
+  isPositiveFiniteNumber(value.width) &&
+  isPositiveFiniteNumber(value.height);
+
+const isRect = (
+  value: unknown
+): value is { x: number; y: number; width: number; height: number } =>
+  isObject(value) &&
+  isNonNegativeFiniteNumber(value.x) &&
+  isNonNegativeFiniteNumber(value.y) &&
+  isPositiveFiniteNumber(value.width) &&
+  isPositiveFiniteNumber(value.height);
+
+const isPositiveFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0;
+
+const isNonNegativeFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
 
 const getOperationErrorCode = (
   error: unknown,
   action: NativeImageAction
 ): NativeImageActionErrorCode => {
   if (error instanceof ImageActionOperationError) return error.code;
+  if (error instanceof NativeImageCaptureError) return "IMAGE_CAPTURE_FAILED";
   return action === "saveImage" ? "PHOTO_SAVE_FAILED" : "SHARE_FAILED";
 };
 
@@ -174,3 +232,6 @@ const getAction = (value: unknown): NativeImageAction =>
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
+
+const isNativeImageAction = (value: unknown): value is NativeImageAction =>
+  value === "saveImage" || value === "shareImage";

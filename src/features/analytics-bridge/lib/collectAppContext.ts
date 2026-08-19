@@ -17,5 +17,8 @@ export async function collectAppContext(): Promise<AppContextPayload> {
     deviceModel: Device.modelName ?? "",
     pushPermission,
     locale: Intl.DateTimeFormat().resolvedOptions().locale,
+    capabilities: {
+      imageCapture: "native-crop-v1",
+    },
   };
 }

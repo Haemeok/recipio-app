@@ -1,4 +1,5 @@
 import { useCallback, useMemo, type RefObject } from "react";
+import type { View } from "react-native";
 import type { WebView, WebViewMessageEvent } from "react-native-webview";
 import type { BridgeResponseType, ConsolePayload } from "@/shared/types";
 import type { HandlerContext } from "../model/handlers";
@@ -6,9 +7,10 @@ import { messageRouter } from "../model";
 
 interface UseBridgeOptions {
   webViewRef: RefObject<WebView | null>;
+  captureTargetRef: RefObject<View | null>;
 }
 
-export const useBridge = ({ webViewRef }: UseBridgeOptions) => {
+export const useBridge = ({ webViewRef, captureTargetRef }: UseBridgeOptions) => {
   const sendToWebView = useCallback(
     <T>(type: BridgeResponseType, payload: T) => {
       const message = JSON.stringify({ type, payload });
@@ -26,9 +28,10 @@ export const useBridge = ({ webViewRef }: UseBridgeOptions) => {
   const context: HandlerContext = useMemo(
     () => ({
       webViewRef,
+      captureTargetRef,
       sendToWebView,
     }),
-    [webViewRef, sendToWebView]
+    [webViewRef, captureTargetRef, sendToWebView]
   );
 
   const onMessage = useCallback(
