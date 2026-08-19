@@ -2,7 +2,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import { ImageManipulator } from "expo-image-manipulator";
 import * as MediaLibrary from "expo-media-library";
 import * as Sharing from "expo-sharing";
-import type { View } from "react-native";
+import { Platform, type View } from "react-native";
 import { captureRef, releaseCapture } from "react-native-view-shot";
 
 import type {
@@ -40,6 +40,8 @@ jest.mock("expo-image-manipulator", () => ({
 }));
 
 jest.mock("expo-media-library", () => ({
+  PermissionStatus: { GRANTED: "granted", DENIED: "denied" },
+  requestPermissionsAsync: jest.fn(),
   saveToLibraryAsync: jest.fn(),
 }));
 
@@ -94,6 +96,14 @@ const createNativeCaptureMessage = (
     })
   );
 
+const setPlatform = (os: "android" | "ios", version: number | string) => {
+  Object.defineProperty(Platform, "OS", { configurable: true, value: os });
+  Object.defineProperty(Platform, "Version", {
+    configurable: true,
+    value: version,
+  });
+};
+
 const expectResult = (
   status: ImageActionResultPayload["status"],
   errorCode?: ImageActionResultPayload["errorCode"]
@@ -110,9 +120,16 @@ const expectResult = (
 describe("imageActionHandler", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    setPlatform("android", 29);
     jest.mocked(FileSystem.writeAsStringAsync).mockResolvedValue();
     jest.mocked(FileSystem.copyAsync).mockResolvedValue();
     jest.mocked(FileSystem.deleteAsync).mockResolvedValue();
+    jest.mocked(MediaLibrary.requestPermissionsAsync).mockResolvedValue({
+      status: MediaLibrary.PermissionStatus.GRANTED,
+      granted: true,
+      canAskAgain: true,
+      expires: "never",
+    });
     jest.mocked(MediaLibrary.saveToLibraryAsync).mockResolvedValue();
     jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(true);
     jest.mocked(Sharing.shareAsync).mockResolvedValue();
@@ -195,7 +212,7 @@ describe("imageActionHandler", () => {
     expect(MediaLibrary.saveToLibraryAsync).not.toHaveBeenCalled();
   });
 
-  it("v2 저장 요청은 WebView의 카드 영역을 1080 PNG로 잘라 사진 앱에 저장합니다", async () => {
+  it("T-01 API 29에서는 쓰기 권한 허용 후 카드 영역을 사진 앱에 저장합니다", async () => {
     // `as` permitted: Jest에서는 네이티브 View를 만들 수 없고 captureRef는 호출 전에 mock됩니다.
     const captureTarget = {} as View;
     const nativeCaptureContext = {
@@ -208,6 +225,7 @@ describe("imageActionHandler", () => {
       nativeCaptureContext
     );
 
+    expect(MediaLibrary.requestPermissionsAsync).toHaveBeenCalledWith(true, []);
     expect(captureRef).toHaveBeenCalledWith(captureTarget, {
       format: "png",
       result: "tmpfile",
@@ -236,6 +254,50 @@ describe("imageActionHandler", () => {
       status: "saved",
     });
     expect(releaseCapture).toHaveBeenCalledWith("file:///cache/webview.png");
+  });
+
+  it("T-02 API 29에서 쓰기 권한을 거부하면 캡처와 사진 저장을 실행하지 않습니다", async () => {
+    jest.mocked(MediaLibrary.requestPermissionsAsync).mockResolvedValueOnce({
+      status: MediaLibrary.PermissionStatus.DENIED,
+      granted: false,
+      canAskAgain: false,
+      expires: "never",
+    });
+
+    await imageActionHandler.handle(
+      createNativeCaptureMessage("saveImage"),
+      context
+    );
+
+    expect(captureRef).not.toHaveBeenCalled();
+    expect(MediaLibrary.saveToLibraryAsync).not.toHaveBeenCalled();
+    expect(sendToWebView).toHaveBeenCalledWith("IMAGE_ACTION_RESULT", {
+      v: 1,
+      actionId: "action-2",
+      action: "saveImage",
+      status: "failed",
+      errorCode: "PHOTO_SAVE_FAILED",
+    });
+  });
+
+  it("T-03 API 33에서는 쓰기 권한을 요청하지 않고 사진을 저장합니다", async () => {
+    setPlatform("android", 33);
+
+    await imageActionHandler.handle(createMessage("saveImage"), context);
+
+    expect(MediaLibrary.requestPermissionsAsync).not.toHaveBeenCalled();
+    expect(MediaLibrary.saveToLibraryAsync).toHaveBeenCalled();
+    expectResult("saved");
+  });
+
+  it("T-04 iOS에서는 Android 쓰기 권한을 요청하지 않고 사진을 저장합니다", async () => {
+    setPlatform("ios", "18.6");
+
+    await imageActionHandler.handle(createMessage("saveImage"), context);
+
+    expect(MediaLibrary.requestPermissionsAsync).not.toHaveBeenCalled();
+    expect(MediaLibrary.saveToLibraryAsync).toHaveBeenCalled();
+    expectResult("saved");
   });
 
   it.each([

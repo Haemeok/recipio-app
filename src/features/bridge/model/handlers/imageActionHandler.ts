@@ -1,6 +1,7 @@
 import * as FileSystem from "expo-file-system/legacy";
 import * as MediaLibrary from "expo-media-library";
 import * as Sharing from "expo-sharing";
+import { Platform } from "react-native";
 
 import type {
   Base64ImageActionPayload,
@@ -49,6 +50,9 @@ const processImageAction = async (
 ): Promise<void> => {
   let preparedImage: { uri: string; cleanup: () => Promise<void> } | null = null;
   try {
+    if (payload.action === "saveImage") {
+      await requestLegacyAndroidWritePermission();
+    }
     preparedImage = await prepareImageFile(payload, context);
     if (payload.action === "saveImage") {
       await MediaLibrary.saveToLibraryAsync(preparedImage.uri);
@@ -66,6 +70,20 @@ const processImageAction = async (
     );
   } finally {
     await preparedImage?.cleanup();
+  }
+};
+
+const requestLegacyAndroidWritePermission = async (): Promise<void> => {
+  if (
+    Platform.OS !== "android" ||
+    typeof Platform.Version !== "number" ||
+    Platform.Version >= 33
+  ) {
+    return;
+  }
+  const permission = await MediaLibrary.requestPermissionsAsync(true, []);
+  if (!permission.granted) {
+    throw new ImageActionOperationError("PHOTO_SAVE_FAILED");
   }
 };
 
