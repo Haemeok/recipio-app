@@ -3,7 +3,7 @@
     "name": "레시피오",
     "slug": "recipio-app",
     "scheme": "recipio",
-    "version": "1.0.6",
+    "version": "1.0.7",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -60,6 +60,12 @@
     },
     "plugins": [
       "expo-web-browser",
+      [
+        "expo-image-picker",
+        {
+          "microphonePermission": false
+        }
+      ],
       [
         "expo-media-library",
         {
