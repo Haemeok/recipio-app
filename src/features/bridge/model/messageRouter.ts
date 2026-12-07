@@ -9,11 +9,13 @@ import {
   notificationHandler,
   reviewHandler,
   authStateHandler,
+  billingHandler,
   type BridgeHandler,
   type HandlerContext,
 } from "./handlers";
 
 const handlers: Partial<Record<BridgeMessageType, BridgeHandler>> = {
+  BILLING_REQUEST: billingHandler,
   HAPTIC: hapticHandler,
   SHARE: shareHandler,
   REQUEST_PUSH_TOKEN: pushTokenHandler,

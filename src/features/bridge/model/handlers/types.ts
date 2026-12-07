@@ -4,6 +4,7 @@ import type { WebView } from "react-native-webview";
 import type { BridgeMessage, BridgeResponseType } from "@/shared/types";
 
 export interface HandlerContext {
+  sourceUrl?: string;
   webViewRef: RefObject<WebView | null>;
   captureTargetRef: RefObject<View | null>;
   sendToWebView: <T>(type: BridgeResponseType, payload: T) => void;

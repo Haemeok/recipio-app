@@ -6,4 +6,5 @@ export { pickImageHandler, takePhotoHandler } from "./imageHandler";
 export { notificationHandler } from "./notificationHandler";
 export { reviewHandler } from "./reviewHandler";
 export { authStateHandler } from "./authStateHandler";
+export { billingHandler } from "./billingHandler";
 export type { BridgeHandler, HandlerContext } from "./types";

@@ -2,6 +2,7 @@ import { useCallback, useMemo, type RefObject } from "react";
 import type { View } from "react-native";
 import type { WebView, WebViewMessageEvent } from "react-native-webview";
 import type { BridgeResponseType, ConsolePayload } from "@/shared/types";
+import { getTrustedBillingOrigins } from "@/features/billing";
 import type { HandlerContext } from "../model/handlers";
 import { messageRouter } from "../model";
 
@@ -14,9 +15,22 @@ export const useBridge = ({ webViewRef, captureTargetRef }: UseBridgeOptions) =>
   const sendToWebView = useCallback(
     <T>(type: BridgeResponseType, payload: T) => {
       const message = JSON.stringify({ type, payload });
-      const script = `
+      const isBillingResponse =
+        type === "BILLING_RESULT" || type === "BILLING_DELIVERY";
+      const dispatchLine = `window.dispatchEvent(new MessageEvent('message', { data: ${message} }));`;
+      const script = isBillingResponse
+        ? `
         (function() {
-          window.dispatchEvent(new MessageEvent('message', { data: ${message} }));
+          var allowed = ${JSON.stringify(getTrustedBillingOrigins())};
+          if (allowed.indexOf(window.location.origin) !== -1) {
+            ${dispatchLine}
+          }
+        })();
+        true;
+      `
+        : `
+        (function() {
+          ${dispatchLine}
         })();
         true;
       `;
@@ -51,10 +65,19 @@ export const useBridge = ({ webViewRef, captureTargetRef }: UseBridgeOptions) =>
       }
 
       // HAPTIC은 매 탭마다 발화해 노이즈가 큼 — 디버깅용 로그에서 제외.
-      if (message.type !== "HAPTIC") {
+      // BILLING_REQUEST는 구매 증거·계정 ID를 포함할 수 있어 payload를 로그에 남기지 않음.
+      if (message.type === "BILLING_REQUEST") {
+        const action =
+          typeof message.payload === "object" &&
+          message.payload !== null &&
+          "action" in message.payload
+            ? (message.payload as { action?: unknown }).action
+            : undefined;
+        console.log("[Bridge] Message: BILLING_REQUEST", action);
+      } else if (message.type !== "HAPTIC") {
         console.log("[Bridge] Message:", message.type, message.payload);
       }
-      messageRouter.route(message, context);
+      messageRouter.route(message, { ...context, sourceUrl: event.nativeEvent.url });
     },
     [context]
   );

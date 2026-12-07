@@ -1,4 +1,5 @@
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
+import Constants from 'expo-constants';
 import { forwardRef } from 'react';
 import type { ForwardedRef, RefObject } from 'react';
 import { WebView } from 'react-native-webview';
@@ -32,11 +33,14 @@ export const MainWebView = forwardRef(
     }: MainWebViewProps,
     ref: ForwardedRef<WebView>,
   ) => {
+    const appVersion = Constants.expoConfig?.version ?? '0.0.0';
     return (
       <View ref={captureTargetRef} collapsable={false} style={styles.webview}>
         <WebView
           ref={ref}
           allowsLinkPreview={false}
+          applicationNameForUserAgent={`RecipioApp/${Platform.OS}/${appVersion}`}
+          webviewDebuggingEnabled={__DEV__}
           source={{ uri: WEBVIEW_BASE_URL }}
           style={styles.webview}
           javaScriptEnabled

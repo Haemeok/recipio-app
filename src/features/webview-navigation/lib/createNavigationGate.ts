@@ -1,3 +1,4 @@
+import { Linking, Platform } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 // ShouldStartLoadRequest is not re-exported from the react-native-webview
 // barrel — import directly from the types sub-path.
@@ -6,6 +7,7 @@ import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTyp
 import {
   ALLOWED_EMBED_DOMAINS,
   INTERNAL_DOMAINS,
+  isDevelopmentWebViewUrl,
   OAUTH_DOMAINS,
 } from '@/shared/config';
 import { isSocialLoginUrl } from '@/features/social-auth';
@@ -60,7 +62,8 @@ export const createNavigationGate =
     }
 
     // 4. 내부 URL
-    const isInternal = INTERNAL_DOMAINS.some((domain) => url.includes(domain));
+    const isInternal = isDevelopmentWebViewUrl(url) ||
+      INTERNAL_DOMAINS.some((domain) => url.includes(domain));
     if (isInternal || url.startsWith('about:') || url.startsWith('data:')) {
       return true;
     }
@@ -75,7 +78,16 @@ export const createNavigationGate =
       return true;
     }
 
-    // 7. 그 외 → 외부 브라우저
+    // 7. Google Play 구독 관리 링크는 Android에서 Play 스토어 앱으로 직접 열기
+    if (
+      Platform.OS === 'android' &&
+      /^https:\/\/play\.google\.com\/store\/account\/subscriptions/i.test(url)
+    ) {
+      void Linking.openURL(url).catch(() => WebBrowser.openBrowserAsync(url));
+      return false;
+    }
+
+    // 8. 그 외 → 외부 브라우저
     void WebBrowser.openBrowserAsync(url);
     return false;
   };
