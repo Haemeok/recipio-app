@@ -1,4 +1,39 @@
-export const WEBVIEW_BASE_URL = 'https://recipio.kr';
+const PROD_WEBVIEW_BASE_URL = 'https://recipio.kr';
+
+const isPrivateIPv4 = (hostname: string): boolean => {
+  const parts = hostname.split('.');
+  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) {
+    return false;
+  }
+  const [first, second] = parts.map(Number);
+  return first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168);
+};
+
+const resolveWebViewBaseUrl = (): string => {
+  if (!__DEV__) return PROD_WEBVIEW_BASE_URL;
+  const raw = process.env.EXPO_PUBLIC_DEV_WEBVIEW_URL?.trim();
+  if (!raw) return PROD_WEBVIEW_BASE_URL;
+  try {
+    const parsed = new URL(raw);
+    const isLocalHttp = parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' ||
+        isPrivateIPv4(parsed.hostname));
+    const isDevelopmentServer =
+      !parsed.username && !parsed.password &&
+      (parsed.protocol === 'https:' || isLocalHttp);
+    if (isDevelopmentServer) {
+      return parsed.origin;
+    }
+    console.warn('[webview] EXPO_PUBLIC_DEV_WEBVIEW_URL ignored (HTTPS or local/private IPv4 HTTP required)');
+  } catch {
+    console.warn('[webview] EXPO_PUBLIC_DEV_WEBVIEW_URL invalid URL:', raw);
+  }
+  return PROD_WEBVIEW_BASE_URL;
+};
+
+export const WEBVIEW_BASE_URL = resolveWebViewBaseUrl();
 
 export const WEBVIEW_PATHS = {
   HOME: '/',
@@ -43,7 +78,19 @@ export const isExternalAuthPage = (url: string): boolean =>
   EXTERNAL_AUTH_DOMAINS.some((domain) => url.includes(domain));
 
 // 내부 도메인 (WebView에서 그대로 로드)
-export const INTERNAL_DOMAINS = ['capstone-frontend', 'vercel.app', 'recipio.kr'] as const;
+export const INTERNAL_DOMAINS: readonly string[] =
+  ['capstone-frontend', 'vercel.app', 'recipio.kr'];
+
+export const isDevelopmentWebViewUrl = (url: string): boolean => {
+  if (!__DEV__ || WEBVIEW_BASE_URL === PROD_WEBVIEW_BASE_URL) return false;
+  try {
+    const parsed = new URL(url);
+    return !parsed.username && !parsed.password &&
+      parsed.origin === new URL(WEBVIEW_BASE_URL).origin;
+  } catch {
+    return false;
+  }
+};
 
 // OAuth 로그인 과정 도메인 (WebView 안에서 처리)
 export const OAUTH_DOMAINS = [
