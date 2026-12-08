@@ -22,6 +22,9 @@ const isProductQueryItem = (value: unknown): value is BillingProductQueryItem =>
   return true;
 };
 
+const isReplacementModeValue = (value: unknown): value is string | number =>
+  isNonEmptyString(value) || (typeof value === "number" && Number.isInteger(value));
+
 const isPurchaseIntent = (value: unknown): value is BillingPurchaseIntent => {
   if (!isObject(value)) return false;
   if (typeof value.checkoutId !== "number" || !Number.isFinite(value.checkoutId)) return false;
@@ -31,6 +34,15 @@ const isPurchaseIntent = (value: unknown): value is BillingPurchaseIntent => {
   if (!isNonEmptyString(value.expiresAt)) return false;
   if (value.basePlanId !== undefined && !isNonEmptyString(value.basePlanId)) return false;
   if (value.offerToken !== undefined && !isNonEmptyString(value.offerToken)) return false;
+  if (value.replaceProductId !== undefined && !isNonEmptyString(value.replaceProductId)) {
+    return false;
+  }
+  if (
+    value.googleReplacementMode !== undefined &&
+    !isReplacementModeValue(value.googleReplacementMode)
+  ) {
+    return false;
+  }
   return true;
 };
 

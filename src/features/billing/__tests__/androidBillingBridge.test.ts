@@ -524,3 +524,214 @@ test("T-app-12: holds background BILLING_DELIVERY while WebView is on an externa
     })
   );
 });
+
+test("T-app-13: passes existing purchaseToken and subscriptionProductReplacementParams on deferred subscription replacement", async () => {
+  androidBillingService.start();
+  mockGetAvailablePurchases.mockResolvedValue([
+    {
+      id: "order-old",
+      productId: "plus_monthly",
+      purchaseToken: "gp-token-monthly-old",
+      purchaseState: "purchased",
+      isAcknowledgedAndroid: true,
+      isSuspendedAndroid: false,
+    },
+  ]);
+  mockRequestPurchase.mockImplementation(async () => {
+    updatedListener?.({
+      id: "order-old",
+      productId: "plus_monthly",
+      purchaseToken: "gp-token-monthly-old",
+      purchaseState: "purchased",
+      obfuscatedAccountIdAndroid: "acc-99",
+    });
+    return null;
+  });
+
+  await sendBilling({
+    v: 1,
+    requestId: "req-replace",
+    sessionId: "sess-replace",
+    action: "PURCHASE",
+    intent: {
+      checkoutId: 87,
+      productId: "pro_annual",
+      type: "subs",
+      basePlanId: "annual",
+      offerToken: "offer-base-annual",
+      accountId: "acc-99",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      replaceProductId: "plus_monthly",
+      googleReplacementMode: "DEFERRED",
+    },
+  });
+
+  expect(mockRequestPurchase).toHaveBeenCalledWith({
+    type: "subs",
+    request: {
+      google: {
+        skus: ["pro_annual"],
+        subscriptionOffers: [{ sku: "pro_annual", offerToken: "offer-base-annual" }],
+        obfuscatedAccountId: "acc-99",
+        purchaseToken: "gp-token-monthly-old",
+        subscriptionProductReplacementParams: {
+          oldProductId: "plus_monthly",
+          replacementMode: "deferred",
+        },
+      },
+    },
+  });
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-replace",
+      ok: true,
+      data: expect.objectContaining({
+        outcome: "PURCHASED",
+        receipts: [
+          expect.objectContaining({
+            proof: "gp-token-monthly-old",
+            checkoutId: 87,
+          }),
+        ],
+      }),
+    })
+  );
+});
+
+test("T-app-14: resolves empty PURCHASED receipts when deferred replacement completes without updated purchases", async () => {
+  androidBillingService.start();
+  mockGetAvailablePurchases.mockResolvedValue([
+    {
+      id: "order-old",
+      productId: "plus_monthly",
+      purchaseToken: "gp-token-monthly-old",
+      purchaseState: "purchased",
+      isAcknowledgedAndroid: true,
+      isSuspendedAndroid: false,
+    },
+  ]);
+  mockRequestPurchase.mockResolvedValue([]);
+
+  await sendBilling({
+    v: 1,
+    requestId: "req-replace-empty",
+    sessionId: "sess-replace",
+    action: "PURCHASE",
+    intent: {
+      checkoutId: 88,
+      productId: "pro_annual",
+      type: "subs",
+      basePlanId: "annual",
+      offerToken: "offer-base-annual",
+      accountId: "acc-99",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      replaceProductId: "plus_monthly",
+      googleReplacementMode: "DEFERRED",
+    },
+  });
+
+  expect(sendToWebView).toHaveBeenLastCalledWith("BILLING_RESULT", {
+    v: 1,
+    requestId: "req-replace-empty",
+    sessionId: "sess-replace",
+    action: "PURCHASE",
+    ok: true,
+    data: {
+      outcome: "PURCHASED",
+      receipts: [],
+    },
+  });
+});
+
+test("T-app-15: rejects subscription replacement when existing token is missing or replacement mode is unsupported", async () => {
+  await sendBilling({
+    v: 1,
+    requestId: "req-replace-bad-mode",
+    sessionId: "sess-replace",
+    action: "PURCHASE",
+    intent: {
+      checkoutId: 89,
+      productId: "pro_annual",
+      type: "subs",
+      basePlanId: "annual",
+      offerToken: "offer-base-annual",
+      accountId: "acc-99",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      replaceProductId: "plus_monthly",
+      googleReplacementMode: 6,
+    },
+  });
+
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-replace-bad-mode",
+      ok: false,
+      error: expect.objectContaining({ code: "INVALID_REQUEST" }),
+    })
+  );
+
+  mockGetAvailablePurchases.mockResolvedValue([]);
+  await sendBilling({
+    v: 1,
+    requestId: "req-replace-missing",
+    sessionId: "sess-replace",
+    action: "PURCHASE",
+    intent: {
+      checkoutId: 90,
+      productId: "pro_annual",
+      type: "subs",
+      basePlanId: "annual",
+      offerToken: "offer-base-annual",
+      accountId: "acc-99",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      replaceProductId: "plus_monthly",
+      googleReplacementMode: "DEFERRED",
+    },
+  });
+
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-replace-missing",
+      ok: false,
+      error: expect.objectContaining({ code: "OFFER_UNAVAILABLE" }),
+    })
+  );
+  expect(mockRequestPurchase).not.toHaveBeenCalled();
+});
+
+test("T-app-16: formats failed Google Play purchase error in polite 해요체", async () => {
+  androidBillingService.start();
+  mockRequestPurchase.mockImplementation(async () => {
+    errorListener?.({ code: "payment-declined", message: "Declined" });
+    return null;
+  });
+
+  await sendBilling({
+    v: 1,
+    requestId: "req-fail-tone",
+    sessionId: "sess-1",
+    action: "PURCHASE",
+    intent: {
+      checkoutId: 91,
+      productId: "lifetime",
+      type: "in-app",
+      accountId: "acc-91",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    },
+  });
+
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-fail-tone",
+      ok: false,
+      error: {
+        code: "PURCHASE_FAILED",
+        message: "Google Play 결제를 완료하지 못했어요.",
+      },
+    })
+  );
+});

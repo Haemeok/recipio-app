@@ -11,6 +11,7 @@ import {
   type ProductSubscription,
   type Purchase,
   type PurchaseAndroid,
+  type SubscriptionReplacementModeAndroid,
 } from "expo-iap";
 
 import type {
@@ -33,12 +34,30 @@ type ActivePurchaseAttempt = {
   sessionId: string;
   checkoutId: number;
   productId: string;
+  replaceProductId?: string;
   accountId: string;
   resolve: (result: BillingResultPayload) => void;
 };
 
 type PendingDeliveryEntry = {
   receipt: BillingReceipt;
+};
+
+const REPLACEMENT_MODE_MAP: Record<string, SubscriptionReplacementModeAndroid> = {
+  "with-time-proration": "with-time-proration",
+  "charge-prorated-price": "charge-prorated-price",
+  "charge-full-price": "charge-full-price",
+  "without-proration": "without-proration",
+  deferred: "deferred",
+  "keep-existing": "keep-existing",
+};
+
+const normalizeReplacementMode = (
+  raw: string | number
+): SubscriptionReplacementModeAndroid | null => {
+  if (typeof raw !== "string") return null;
+  const normalized = raw.trim().toLowerCase().replace(/_/g, "-");
+  return REPLACEMENT_MODE_MAP[normalized] ?? null;
 };
 
 const isNonEmptyString = (value: unknown): value is string =>
@@ -135,7 +154,13 @@ const createAndroidBillingService = () => {
     if (isSuspendedAndroidPurchase(purchase)) return;
 
     const current = activePurchase;
-    if (current && purchase.productId === current.productId) {
+    const matchesActivePurchase =
+      current !== null &&
+      (purchase.productId === current.productId ||
+        (current.replaceProductId !== undefined &&
+          purchase.productId === current.replaceProductId));
+
+    if (matchesActivePurchase) {
       const receipt = toReceipt(purchase, current.checkoutId);
       if (!receipt) return;
       activePurchase = null;
@@ -186,7 +211,7 @@ const createAndroidBillingService = () => {
       ok: false,
       error: {
         code: "PURCHASE_FAILED",
-        message: "Google Play 결제를 완료하지 못했습니다.",
+        message: "Google Play 결제를 완료하지 못했어요.",
       },
     });
   };
@@ -455,25 +480,84 @@ const createAndroidBillingService = () => {
       }
     }
 
+    let replacementMode: SubscriptionReplacementModeAndroid | undefined;
+    const replaceProductId =
+      intent.type === "subs" && isNonEmptyString(intent.replaceProductId)
+        ? intent.replaceProductId.trim()
+        : undefined;
+
+    if (replaceProductId) {
+      const normalizedMode =
+        intent.googleReplacementMode === undefined
+          ? "deferred"
+          : normalizeReplacementMode(intent.googleReplacementMode);
+      if (!normalizedMode) {
+        return makePurchaseError(
+          requestId,
+          sessionId,
+          "INVALID_REQUEST",
+          "지원하지 않는 구독 변경 방식이에요. 앱을 최신 버전으로 확인해 주세요."
+        );
+      }
+      replacementMode = normalizedMode;
+    }
+
     start();
     if (!(await ensureConnected())) {
       return makePurchaseError(
         requestId,
         sessionId,
         "STORE_UNAVAILABLE",
-        "Google Play 결제 서비스에 연결할 수 없습니다."
+        "Google Play 결제 서비스에 연결할 수 없어요."
       );
     }
 
+    let replacementPurchaseToken: string | undefined;
+    if (replaceProductId) {
+      let owned: Purchase[];
+      try {
+        owned = (await getAvailablePurchases({ includeSuspendedAndroid: false })) ?? [];
+      } catch {
+        return makePurchaseError(
+          requestId,
+          sessionId,
+          "STORE_UNAVAILABLE",
+          "기존 구독 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
+        );
+      }
+
+      const existing = owned
+        .map(toAndroidPurchase)
+        .find(
+          (item) =>
+            item.productId === replaceProductId &&
+            !isSuspendedAndroidPurchase(item) &&
+            item.purchaseState === "purchased" &&
+            isNonEmptyString(item.purchaseToken)
+        );
+
+      if (!existing || !isNonEmptyString(existing.purchaseToken)) {
+        return makePurchaseError(
+          requestId,
+          sessionId,
+          "OFFER_UNAVAILABLE",
+          "변경할 기존 구독 정보를 찾을 수 없어요."
+        );
+      }
+      replacementPurchaseToken = existing.purchaseToken;
+    }
+
     return new Promise<BillingResultPayload>((resolve) => {
-      activePurchase = {
+      const attempt: ActivePurchaseAttempt = {
         requestId,
         sessionId,
         checkoutId: intent.checkoutId,
         productId: intent.productId,
+        ...(replaceProductId ? { replaceProductId } : {}),
         accountId: intent.accountId,
         resolve,
       };
+      activePurchase = attempt;
 
       const requestPromise =
         intent.type === "subs"
@@ -486,6 +570,15 @@ const createAndroidBillingService = () => {
                     { sku: intent.productId, offerToken: resolvedOfferToken as string },
                   ],
                   obfuscatedAccountId: intent.accountId,
+                  ...(replaceProductId && replacementPurchaseToken && replacementMode
+                    ? {
+                        purchaseToken: replacementPurchaseToken,
+                        subscriptionProductReplacementParams: {
+                          oldProductId: replaceProductId,
+                          replacementMode,
+                        },
+                      }
+                    : {}),
                 },
               },
             })
@@ -499,9 +592,40 @@ const createAndroidBillingService = () => {
               },
             });
 
-      requestPromise.catch((error) => {
-        handlePurchaseError(error);
-      });
+      requestPromise
+        .then((resolved) => {
+          if (!replaceProductId || activePurchase !== attempt || !Array.isArray(resolved)) {
+            return;
+          }
+          if (resolved.length > 0) {
+            const matched = resolved.find((entry) => {
+              const candidate = toAndroidPurchase(entry);
+              return (
+                candidate.productId === attempt.productId ||
+                candidate.productId === replaceProductId
+              );
+            });
+            if (matched) {
+              handlePurchaseUpdated(matched);
+              return;
+            }
+          }
+          activePurchase = null;
+          attempt.resolve({
+            v: 1,
+            requestId: attempt.requestId,
+            sessionId: attempt.sessionId,
+            action: "PURCHASE",
+            ok: true,
+            data: {
+              outcome: "PURCHASED",
+              receipts: [],
+            },
+          });
+        })
+        .catch((error) => {
+          handlePurchaseError(error);
+        });
     });
   };
 

@@ -206,6 +206,8 @@ export type BillingPurchaseIntent = {
   expiresAt: string;
   basePlanId?: string;
   offerToken?: string;
+  replaceProductId?: string;
+  googleReplacementMode?: string | number;
 };
 
 export type BillingRequestPayload =
