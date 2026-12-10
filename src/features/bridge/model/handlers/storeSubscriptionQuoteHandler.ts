@@ -1,6 +1,6 @@
 import { Platform } from "react-native";
 import { fetchProducts, initConnection, type Product, type ProductSubscription } from "expo-iap";
-import { WEBVIEW_BASE_URL } from "@/shared/config";
+import { isTrustedBillingOrigin } from "@/features/billing";
 import type { BridgeHandler } from "./types";
 
 type QuoteRequest = {
@@ -17,19 +17,6 @@ type Quote =
   | { status: "unavailable" | "failed" };
 
 const INFINITE_RECURRING = 1;
-const storeOrigin = new URL(WEBVIEW_BASE_URL).origin;
-const storeWwwOrigin = new URL(WEBVIEW_BASE_URL);
-storeWwwOrigin.hostname = "www." + storeWwwOrigin.hostname;
-
-const hasTrustedOrigin = (sourceUrl: string | undefined): boolean => {
-  if (!sourceUrl) return false;
-  try {
-    const { origin } = new URL(sourceUrl);
-    return origin === storeOrigin || origin === storeWwwOrigin.origin;
-  } catch {
-    return false;
-  }
-};
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0;
@@ -72,7 +59,9 @@ const getDisplayPrice = (
 };
 
 const fetchQuote = async (request: QuoteRequest): Promise<Quote> => {
-  if (request.platform !== Platform.OS) return { status: "unavailable" };
+  if (Platform.OS !== "android" || request.platform !== Platform.OS) {
+    return { status: "unavailable" };
+  }
 
   try {
     if (!(await initConnection())) return { status: "failed" };
@@ -97,7 +86,7 @@ const fetchQuote = async (request: QuoteRequest): Promise<Quote> => {
 
 export const storeSubscriptionQuoteHandler: BridgeHandler = {
   handle: async ({ payload }, context) => {
-    if (!context || !hasTrustedOrigin(context.sourceUrl) || !isQuoteRequest(payload)) {
+    if (!context || !isTrustedBillingOrigin(context.sourceUrl) || !isQuoteRequest(payload)) {
       return;
     }
 

@@ -16,7 +16,9 @@ export const useBridge = ({ webViewRef, captureTargetRef }: UseBridgeOptions) =>
     <T>(type: BridgeResponseType, payload: T) => {
       const message = JSON.stringify({ type, payload });
       const isBillingResponse =
-        type === "BILLING_RESULT" || type === "BILLING_DELIVERY";
+        type === "BILLING_RESULT" ||
+        type === "BILLING_DELIVERY" ||
+        type === "STORE_SUBSCRIPTION_QUOTE_RESULT";
       const dispatchLine = `window.dispatchEvent(new MessageEvent('message', { data: ${message} }));`;
       const script = isBillingResponse
         ? `
