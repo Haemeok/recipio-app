@@ -23,7 +23,7 @@ import { useKeyboardBridge } from '@/features/keyboard-bridge';
 import { MainWebView } from '@/widgets/main-webview';
 import { useWebViewEntry } from '@/shared/lib/webview-entry';
 import { useDeepLink } from '@/features/deep-link';
-import { useAndroidBillingLifecycle } from '@/features/billing';
+import { useBillingLifecycle } from '@/features/billing';
 
 function AppContent() {
   const insets = useSafeAreaInsets();
@@ -57,7 +57,7 @@ function AppContent() {
   const { cookiesRestored } = useCookieLifecycle({ sendToWebView });
 
   const { canGoBack, currentUrl, onNavigationStateChange } = useWebViewNavState({ sendToWebView });
-  useAndroidBillingLifecycle(currentUrl);
+  useBillingLifecycle(currentUrl);
 
   useForegroundResumeDiag({ sendToWebView });
   useAndroidBackHandler({ webViewRef, canGoBack });

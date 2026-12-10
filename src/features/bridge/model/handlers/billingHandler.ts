@@ -1,6 +1,10 @@
 import { Platform } from "react-native";
 
-import { androidBillingService, isTrustedBillingOrigin } from "@/features/billing";
+import {
+  androidBillingService,
+  iosBillingService,
+  isTrustedBillingOrigin,
+} from "@/features/billing";
 import type {
   BillingProductQueryItem,
   BillingPurchaseIntent,
@@ -67,13 +71,20 @@ const isBillingRequestPayload = (payload: unknown): payload is BillingRequestPay
   }
 };
 
+const getPlatformBillingService = () => {
+  if (Platform.OS === "android") return androidBillingService;
+  if (Platform.OS === "ios") return iosBillingService;
+  return null;
+};
+
 export const billingHandler: BridgeHandler = {
   handle: async ({ payload }, context) => {
     if (!context || !isTrustedBillingOrigin(context.sourceUrl) || !isBillingRequestPayload(payload)) {
       return;
     }
 
-    if (Platform.OS !== "android") {
+    const service = getPlatformBillingService();
+    if (!service) {
       context.sendToWebView("BILLING_RESULT", {
         v: 1,
         requestId: payload.requestId,
@@ -90,7 +101,7 @@ export const billingHandler: BridgeHandler = {
 
     switch (payload.action) {
       case "CONNECT":
-        await androidBillingService.connect(
+        await service.connect(
           payload.requestId,
           payload.sessionId,
           context.sendToWebView,
@@ -99,7 +110,7 @@ export const billingHandler: BridgeHandler = {
         return;
 
       case "PRODUCTS": {
-        const result = await androidBillingService.fetchStoreProducts(
+        const result = await service.fetchStoreProducts(
           payload.requestId,
           payload.sessionId,
           payload.products
@@ -109,7 +120,7 @@ export const billingHandler: BridgeHandler = {
       }
 
       case "PURCHASE": {
-        const result = await androidBillingService.purchase(
+        const result = await service.purchase(
           payload.requestId,
           payload.sessionId,
           payload.intent
@@ -119,16 +130,13 @@ export const billingHandler: BridgeHandler = {
       }
 
       case "RESTORE": {
-        const result = await androidBillingService.restore(
-          payload.requestId,
-          payload.sessionId
-        );
+        const result = await service.restore(payload.requestId, payload.sessionId);
         context.sendToWebView("BILLING_RESULT", result);
         return;
       }
 
       case "FINISH": {
-        const result = androidBillingService.finish(
+        const result = await service.finish(
           payload.requestId,
           payload.sessionId,
           payload.deliveryId

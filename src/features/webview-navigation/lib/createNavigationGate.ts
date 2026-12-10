@@ -18,6 +18,25 @@ interface CreateNavigationGateDeps {
   handleSocialLogin: (url: string) => void;
 }
 
+const isAppleBillingManagementUrl = (rawUrl: string): boolean => {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.origin === 'https://apps.apple.com') {
+      return (
+        parsed.pathname === '/account/subscriptions' ||
+        parsed.pathname.startsWith('/account/subscriptions/')
+      );
+    }
+    if (parsed.origin === 'https://reportaproblem.apple.com') {
+      return parsed.pathname.startsWith('/');
+    }
+    return false;
+  } catch {
+    return false;
+  }
+};
+
 // onShouldStartLoadWithRequest 핸들러를 만들어 반환.
 // 의존성을 주입받기 위해 factory 패턴 사용.
 //
@@ -83,6 +102,11 @@ export const createNavigationGate =
       Platform.OS === 'android' &&
       /^https:\/\/play\.google\.com\/store\/account\/subscriptions/i.test(url)
     ) {
+      void Linking.openURL(url).catch(() => WebBrowser.openBrowserAsync(url));
+      return false;
+    }
+
+    if (Platform.OS === 'ios' && isAppleBillingManagementUrl(url)) {
       void Linking.openURL(url).catch(() => WebBrowser.openBrowserAsync(url));
       return false;
     }
