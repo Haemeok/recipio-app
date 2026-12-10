@@ -14,7 +14,10 @@ import {
   type HandlerContext,
 } from "./handlers";
 
+import { storeSubscriptionQuoteHandler } from "./handlers/storeSubscriptionQuoteHandler";
+
 const handlers: Partial<Record<BridgeMessageType, BridgeHandler>> = {
+  STORE_SUBSCRIPTION_QUOTE_REQUEST: storeSubscriptionQuoteHandler,
   BILLING_REQUEST: billingHandler,
   HAPTIC: hapticHandler,
   SHARE: shareHandler,
