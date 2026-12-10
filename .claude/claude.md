@@ -66,3 +66,7 @@ feature-name/
 - 유틸/훅: camelCase (`useHaptic.ts`, `hapticService.ts`)
 - 타입: PascalCase (`HapticStyle`)
 - 상수: SCREAMING_SNAKE_CASE (`HAPTIC_TYPES`)
+
+### 버전 관리 · 릴리스
+
+- 앱 버전(`app.json`의 `expo.version`) 변경, EAS 빌드 번호(`remote` `autoIncrement`), 웹 버전 게이트 동기화 규칙은 `.agents/skills/app-versioning/SKILL.md`를 따른다.
