@@ -85,6 +85,8 @@
       [
         "expo-share-intent",
         {
+          "iosAppGroupIdentifier": "group.kr.recipio.app.v2",
+          "iosShareExtensionBundleIdentifier": "kr.recipio.app.share",
           "iosActivationRules": {
             "NSExtensionActivationSupportsWebURLWithMaxCount": 1,
             "NSExtensionActivationSupportsText": true
