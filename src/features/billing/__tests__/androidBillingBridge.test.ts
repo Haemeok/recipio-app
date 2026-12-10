@@ -1,6 +1,21 @@
-import { Platform } from "react-native";
+import { AppState, Platform, type AppStateStatus } from "react-native";
+import React from "react";
+import TestRenderer, { act } from "react-test-renderer";
+import { authStateHandler } from "@/features/bridge/model/handlers/authStateHandler";
 import { billingHandler } from "@/features/bridge/model/handlers/billingHandler";
-import { androidBillingService } from "@/features/billing";
+import { androidBillingService, useAndroidBillingLifecycle } from "@/features/billing";
+
+const mockCookieClear = jest.fn();
+const mockCookieBackup = jest.fn();
+let appStateChangeListener: ((state: AppStateStatus) => void) | null = null;
+const mockAppStateRemove = jest.fn();
+
+jest.mock("@/shared/lib/cookie-backup", () => ({
+  cookieBackupService: {
+    clear: () => mockCookieClear(),
+    backup: (input: unknown) => mockCookieBackup(input),
+  },
+}));
 
 const mockInitConnection = jest.fn();
 const mockFetchProducts = jest.fn();
@@ -29,7 +44,16 @@ jest.mock("expo-iap", () => ({
   },
 }));
 
-jest.mock("react-native", () => ({ Platform: { OS: "android" } }));
+jest.mock("react-native", () => ({
+  Platform: { OS: "android" },
+  AppState: {
+    currentState: "active",
+    addEventListener: (_event: string, cb: (state: AppStateStatus) => void) => {
+      appStateChangeListener = cb;
+      return { remove: mockAppStateRemove };
+    },
+  },
+}));
 
 const sendToWebView = jest.fn();
 const baseContext = {
@@ -47,12 +71,17 @@ const sendBilling = (payload: unknown, sourceUrl = baseContext.sourceUrl) =>
 
 beforeEach(() => {
   jest.resetAllMocks();
+  jest.useRealTimers();
   Object.defineProperty(Platform, "OS", { value: "android", configurable: true });
+  Object.defineProperty(AppState, "currentState", { value: "active", configurable: true });
+  appStateChangeListener = null;
   updatedListener = null;
   errorListener = null;
   mockInitConnection.mockResolvedValue(true);
   mockGetAvailablePurchases.mockResolvedValue([]);
   mockIsUserCancelledError.mockReturnValue(false);
+  mockCookieClear.mockResolvedValue(undefined);
+  mockCookieBackup.mockResolvedValue(undefined);
   androidBillingService.resetForTests();
 });
 
@@ -734,4 +763,388 @@ test("T-app-16: formats failed Google Play purchase error in polite 해요체", 
       },
     })
   );
+});
+
+const flushMicrotasks = async () => {
+  for (let i = 0; i < 10; i += 1) {
+    await Promise.resolve();
+  }
+};
+
+const createDeferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
+
+const sendPurchase = (
+  requestId: string,
+  intentOverrides: Record<string, unknown> = {},
+  sessionId = "sess-1"
+) =>
+  sendBilling({
+    v: 1,
+    requestId,
+    sessionId,
+    action: "PURCHASE",
+    intent: {
+      checkoutId: 100,
+      productId: "lifetime",
+      type: "in-app",
+      accountId: "acc-100",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      ...intentOverrides,
+    },
+  });
+
+const replaceIntent = (overrides: Record<string, unknown> = {}) => ({
+  productId: "pro_annual",
+  type: "subs",
+  basePlanId: "annual",
+  offerToken: "offer-annual",
+  replaceProductId: "plus_monthly",
+  googleReplacementMode: "DEFERRED",
+  ...overrides,
+});
+
+test("reconnects once on disconnect error during fetchProducts and resets connection on purchase disconnect", async () => {
+  const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+  mockFetchProducts
+    .mockRejectedValueOnce({ code: "service-disconnected", message: "disconnected" })
+    .mockResolvedValueOnce([{ id: "lifetime", platform: "android", currency: "KRW", displayPrice: "₩39,000", price: 39000 }]);
+
+  await sendBilling({
+    v: 1,
+    requestId: "req-products-retry",
+    sessionId: "sess-1",
+    action: "PRODUCTS",
+    products: [{ productId: "lifetime", type: "in-app" }],
+  });
+  expect(mockInitConnection).toHaveBeenCalledTimes(2);
+  expect(mockFetchProducts).toHaveBeenCalledTimes(2);
+  expect(sendToWebView).toHaveBeenLastCalledWith("BILLING_RESULT", expect.objectContaining({ requestId: "req-products-retry", ok: true }));
+
+  mockRequestPurchase.mockRejectedValueOnce({ code: "E_CONNECTION_CLOSED" });
+  await sendPurchase("req-buy-disconnect", { checkoutId: 101 });
+  await sendBilling({ v: 1, requestId: "req-restore-reconnect", sessionId: "sess-1", action: "RESTORE" });
+  expect(mockInitConnection).toHaveBeenCalledTimes(3);
+  warnSpy.mockRestore();
+});
+
+test("rejects concurrent PURCHASE synchronously while ensureConnected or replacement lookup awaits", async () => {
+  const connectDeferred = createDeferred<boolean>();
+  mockInitConnection.mockReturnValueOnce(connectDeferred.promise);
+  mockRequestPurchase.mockImplementationOnce(async () => {
+    updatedListener?.({ id: "o-1", productId: "lifetime", purchaseToken: "gp-1", purchaseState: "purchased" });
+    return null;
+  });
+
+  const first = sendPurchase("req-first", { checkoutId: 102 });
+  await sendPurchase("req-dup-connect", { checkoutId: 103 });
+  expect(mockInitConnection).toHaveBeenCalledTimes(1);
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({ requestId: "req-dup-connect", ok: false, error: expect.objectContaining({ code: "PURCHASE_IN_PROGRESS" }) })
+  );
+  connectDeferred.resolve(true);
+  await first;
+
+  const ownedDeferred = createDeferred<unknown[]>();
+  mockGetAvailablePurchases.mockReturnValueOnce(ownedDeferred.promise);
+  mockRequestPurchase.mockResolvedValueOnce([]);
+  const replaceFirst = sendPurchase("req-replace-first", replaceIntent({ checkoutId: 104, accountId: "acc-102" }));
+  await flushMicrotasks();
+
+  await sendPurchase("req-dup-replace", { checkoutId: 105, accountId: "acc-102" });
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({ requestId: "req-dup-replace", ok: false, error: expect.objectContaining({ code: "PURCHASE_IN_PROGRESS" }) })
+  );
+  ownedDeferred.resolve([{ id: "o-old", productId: "plus_monthly", purchaseToken: "gp-old", purchaseState: "purchased", obfuscatedAccountIdAndroid: "acc-102" }]);
+  await replaceFirst;
+});
+
+test("ignores delayed requestPurchase rejection from an earlier finished attempt", async () => {
+  const firstRequest = createDeferred<unknown>();
+  mockRequestPurchase.mockReturnValueOnce(firstRequest.promise).mockReturnValueOnce(new Promise(() => undefined));
+
+  const first = sendPurchase("req-old", { checkoutId: 106 });
+  await flushMicrotasks();
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+
+  mockIsUserCancelledError.mockReturnValueOnce(true);
+  errorListener?.({ code: "user-cancelled" });
+  await first;
+
+  const second = sendPurchase("req-new", { checkoutId: 107 });
+  await flushMicrotasks();
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(2);
+
+  firstRequest.reject({ code: "purchase-error", message: "stale failure" });
+  await flushMicrotasks();
+
+  updatedListener?.({ id: "o-new", productId: "lifetime", purchaseToken: "gp-new", purchaseState: "purchased" });
+  await second;
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-new",
+      ok: true,
+      data: expect.objectContaining({ outcome: "PURCHASED", receipts: [expect.objectContaining({ proof: "gp-new", checkoutId: 107 })] }),
+    })
+  );
+});
+
+test.each([
+  ["unknown state", { purchaseState: "unknown", purchaseToken: "gp-u" }],
+  ["empty token", { purchaseState: "purchased", purchaseToken: "   " }],
+  ["suspended purchase", { purchaseState: "purchased", purchaseToken: "gp-s", isSuspendedAndroid: true }],
+])("releases activePurchase with PURCHASE_FAILED when update has %s", async (_label, patch) => {
+  const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+  mockRequestPurchase
+    .mockImplementationOnce(async () => {
+      updatedListener?.({ id: "o-bad", productId: "lifetime", ...patch });
+      return null;
+    })
+    .mockImplementationOnce(async () => {
+      updatedListener?.({ id: "o-ok", productId: "lifetime", purchaseToken: "gp-ok", purchaseState: "purchased" });
+      return null;
+    });
+
+  await sendPurchase("req-bad-update", { checkoutId: 108 });
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({ requestId: "req-bad-update", ok: false, error: expect.objectContaining({ code: "PURCHASE_FAILED" }) })
+  );
+  await sendPurchase("req-after-bad-update", { checkoutId: 109 });
+  expect(sendToWebView).toHaveBeenLastCalledWith("BILLING_RESULT", expect.objectContaining({ requestId: "req-after-bad-update", ok: true }));
+  warnSpy.mockRestore();
+});
+
+test("clears activePurchase on CONNECT with new sessionId and routes mismatched-session receipts to BILLING_DELIVERY", async () => {
+  await sendBilling({ v: 1, requestId: "req-c1", sessionId: "sess-1", action: "CONNECT" });
+  mockRequestPurchase.mockReturnValue(new Promise(() => undefined));
+
+  const firstPurchase = sendPurchase("req-p1", { checkoutId: 110 }, "sess-1");
+  await flushMicrotasks();
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+  sendToWebView.mockClear();
+
+  await sendBilling({ v: 1, requestId: "req-c2", sessionId: "sess-2", action: "CONNECT" });
+  await firstPurchase;
+  updatedListener?.({ id: "o-reload", productId: "lifetime", purchaseToken: "gp-reload", purchaseState: "purchased" });
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_DELIVERY",
+    expect.objectContaining({ sessionId: "sess-2", receipts: [expect.objectContaining({ proof: "gp-reload" })] })
+  );
+
+  sendToWebView.mockClear();
+  const staleSessionPurchase = sendPurchase("req-p-stale", { checkoutId: 111 }, "sess-1");
+  await flushMicrotasks();
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(2);
+  updatedListener?.({ id: "o-stale", productId: "lifetime", purchaseToken: "gp-stale", purchaseState: "purchased" });
+  await staleSessionPurchase;
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_DELIVERY",
+    expect.objectContaining({ sessionId: "sess-2", receipts: [expect.objectContaining({ proof: "gp-stale", checkoutId: 111 })] })
+  );
+});
+
+test("releases activePurchase after 310s safety timeout when listener callbacks never fire", async () => {
+  jest.useFakeTimers();
+  const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+  mockRequestPurchase.mockReturnValueOnce(new Promise(() => undefined));
+
+  const pendingPurchase = sendPurchase("req-timeout", { checkoutId: 112 });
+  await flushMicrotasks();
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+
+  jest.advanceTimersByTime(310_000);
+  await pendingPurchase;
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({ requestId: "req-timeout", ok: false, error: expect.objectContaining({ code: "STORE_UNAVAILABLE" }) })
+  );
+  warnSpy.mockRestore();
+});
+
+test("re-queries unacknowledged purchases with deduplication on foreground resume when connected", async () => {
+  const Harness = () => {
+    useAndroidBillingLifecycle("https://www.recipio.kr/membership");
+    return null;
+  };
+  let tree!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = TestRenderer.create(React.createElement(Harness));
+  });
+
+  appStateChangeListener?.("background");
+  appStateChangeListener?.("active");
+  await flushMicrotasks();
+  expect(mockGetAvailablePurchases).not.toHaveBeenCalled();
+
+  await sendBilling({ v: 1, requestId: "req-connect-fg", sessionId: "sess-fg", action: "CONNECT" });
+  mockGetAvailablePurchases.mockClear();
+  sendToWebView.mockClear();
+
+  const queryDeferred = createDeferred<unknown[]>();
+  mockGetAvailablePurchases.mockReturnValueOnce(queryDeferred.promise);
+  appStateChangeListener?.("active");
+  expect(mockGetAvailablePurchases).not.toHaveBeenCalled();
+
+  appStateChangeListener?.("background");
+  appStateChangeListener?.("active");
+  void androidBillingService.refreshPendingDeliveries();
+  await flushMicrotasks();
+  expect(mockGetAvailablePurchases).toHaveBeenCalledTimes(1);
+
+  queryDeferred.resolve([{ id: "fg-1", productId: "plus_monthly", purchaseToken: "gp-fg", purchaseState: "purchased", isAcknowledgedAndroid: false }]);
+  await flushMicrotasks();
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_DELIVERY",
+    expect.objectContaining({ sessionId: "sess-fg", receipts: [expect.objectContaining({ proof: "gp-fg" })] })
+  );
+
+  appStateChangeListener?.("inactive");
+  appStateChangeListener?.("active");
+  await flushMicrotasks();
+  expect(mockGetAvailablePurchases).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    tree.unmount();
+  });
+  expect(mockAppStateRemove).toHaveBeenCalledTimes(1);
+});
+
+test("clears buffered deliveries, finished proofs, and activePurchase on logout", async () => {
+  await sendBilling({ v: 1, requestId: "req-connect-logout", sessionId: "sess-logout", action: "CONNECT" });
+  androidBillingService.onWebViewUrlChange("https://accounts.kakao.com/login");
+  updatedListener?.({ id: "p-buf", productId: "plus_monthly", purchaseToken: "gp-buf", purchaseState: "purchased", isAcknowledgedAndroid: false });
+  updatedListener?.({ id: "p-fin", productId: "pro_annual", purchaseToken: "gp-fin", purchaseState: "purchased", isAcknowledgedAndroid: false });
+  androidBillingService.onWebViewUrlChange("https://www.recipio.kr/membership");
+  const delivery = sendToWebView.mock.calls.find(([type]) => type === "BILLING_DELIVERY")![1];
+  const finishedReceipt = delivery.receipts.find((r: { proof: string }) => r.proof === "gp-fin");
+  await sendBilling({ v: 1, requestId: "req-fin", sessionId: "sess-logout", action: "FINISH", deliveryId: finishedReceipt.deliveryId });
+
+  mockRequestPurchase.mockReturnValueOnce(new Promise(() => undefined));
+  const pendingPurchase = sendPurchase("req-active-logout", { checkoutId: 113 }, "sess-logout");
+  await flushMicrotasks();
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+  sendToWebView.mockClear();
+
+  await authStateHandler.handle({ type: "AUTH_STATE_CHANGED", payload: { event: "logout" } });
+  await pendingPurchase;
+  expect(mockCookieClear).toHaveBeenCalledTimes(1);
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({ requestId: "req-active-logout", ok: false, error: expect.objectContaining({ code: "PURCHASE_FAILED" }) })
+  );
+
+  sendToWebView.mockClear();
+  androidBillingService.onWebViewUrlChange("https://www.recipio.kr/membership");
+  expect(sendToWebView).not.toHaveBeenCalled();
+
+  updatedListener?.({ id: "p-fin-2", productId: "pro_annual", purchaseToken: "gp-fin", purchaseState: "purchased", isAcknowledgedAndroid: false });
+  expect(sendToWebView).toHaveBeenCalledWith("BILLING_DELIVERY", expect.objectContaining({ receipts: [expect.objectContaining({ proof: "gp-fin" })] }));
+});
+
+test("matches replacement token against obfuscatedAccountIdAndroid when present", async () => {
+  mockGetAvailablePurchases.mockResolvedValueOnce([
+    { id: "o-other", productId: "plus_monthly", purchaseToken: "gp-other", purchaseState: "purchased", obfuscatedAccountIdAndroid: "acc-other" },
+  ]);
+  await sendPurchase("req-wrong-acc", replaceIntent({ checkoutId: 114, accountId: "acc-mine" }), "sess-replace");
+  expect(mockRequestPurchase).not.toHaveBeenCalled();
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({ requestId: "req-wrong-acc", ok: false, error: expect.objectContaining({ code: "OFFER_UNAVAILABLE" }) })
+  );
+
+  mockGetAvailablePurchases.mockResolvedValueOnce([
+    { id: "o-other", productId: "plus_monthly", purchaseToken: "gp-other", purchaseState: "purchased", obfuscatedAccountIdAndroid: "acc-other" },
+    { id: "o-mine", productId: "plus_monthly", purchaseToken: "gp-mine", purchaseState: "purchased", obfuscatedAccountIdAndroid: "acc-mine" },
+  ]);
+  mockRequestPurchase.mockResolvedValueOnce([]);
+  await sendPurchase("req-right-acc", replaceIntent({ checkoutId: 115, accountId: "  acc-mine  " }), "sess-replace");
+  expect(mockRequestPurchase).toHaveBeenCalledWith(
+    expect.objectContaining({ request: { google: expect.objectContaining({ purchaseToken: "gp-mine", obfuscatedAccountId: "acc-mine" }) } })
+  );
+});
+
+test("waits for purchaseUpdatedListener on non-deferred replacement when requestPurchase resolves empty", async () => {
+  mockGetAvailablePurchases.mockResolvedValueOnce([
+    { id: "o-old", productId: "plus_monthly", purchaseToken: "gp-old", purchaseState: "purchased", obfuscatedAccountIdAndroid: "acc-116" },
+  ]);
+  mockRequestPurchase.mockResolvedValueOnce([]);
+
+  let settled = false;
+  const purchasePromise = sendPurchase(
+    "req-replace-immediate",
+    replaceIntent({ checkoutId: 116, accountId: "acc-116", googleReplacementMode: "WITH_TIME_PRORATION" }),
+    "sess-replace"
+  ).then(() => {
+    settled = true;
+  });
+
+  await flushMicrotasks();
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+  expect(settled).toBe(false);
+
+  updatedListener?.({ id: "o-upgraded", productId: "pro_annual", purchaseToken: "gp-upgraded", purchaseState: "purchased" });
+  await purchasePromise;
+  expect(settled).toBe(true);
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({ requestId: "req-replace-immediate", ok: true, data: expect.objectContaining({ receipts: [expect.objectContaining({ proof: "gp-upgraded" })] }) })
+  );
+});
+
+test("does not buffer already acknowledged purchases during RESTORE", async () => {
+  await sendBilling({ v: 1, requestId: "req-connect-restore", sessionId: "sess-restore", action: "CONNECT" });
+  sendToWebView.mockClear();
+  mockGetAvailablePurchases.mockResolvedValueOnce([
+    { id: "o-ack", productId: "plus_monthly", purchaseToken: "gp-ack", purchaseState: "purchased", isAcknowledgedAndroid: true },
+    { id: "o-unack", productId: "lifetime", purchaseToken: "gp-unack", purchaseState: "purchased", isAcknowledgedAndroid: false },
+  ]);
+
+  await sendBilling({ v: 1, requestId: "req-restore-buffer", sessionId: "sess-restore", action: "RESTORE" });
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-restore-buffer",
+      ok: true,
+      data: { receipts: [expect.objectContaining({ proof: "gp-ack" }), expect.objectContaining({ proof: "gp-unack" })] },
+    })
+  );
+
+  sendToWebView.mockClear();
+  androidBillingService.onWebViewUrlChange("https://www.recipio.kr/membership");
+  expect(sendToWebView).toHaveBeenCalledWith("BILLING_DELIVERY", expect.objectContaining({ receipts: [expect.objectContaining({ proof: "gp-unack" })] }));
+});
+
+test("trims obfuscatedAccountId, rejects values over 64 UTF-8 bytes or chars, and warns with error code only", async () => {
+  const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+  for (const accountId of ["a".repeat(65), "가".repeat(22)]) {
+    await sendPurchase("req-invalid-account", { checkoutId: 117, accountId });
+    expect(sendToWebView).toHaveBeenLastCalledWith(
+      "BILLING_RESULT",
+      expect.objectContaining({ requestId: "req-invalid-account", ok: false, error: expect.objectContaining({ code: "INVALID_REQUEST" }) })
+    );
+  }
+  expect(mockRequestPurchase).not.toHaveBeenCalled();
+
+  mockRequestPurchase.mockImplementationOnce(async () => {
+    errorListener?.({ code: "PaymentDeclined", message: "sensitive-token-secret", purchaseToken: "sensitive-token-secret" });
+    return null;
+  });
+  await sendPurchase("req-trimmed-account", { checkoutId: 118, accountId: "  acc-trimmed  " });
+  expect(mockRequestPurchase).toHaveBeenCalledWith(
+    expect.objectContaining({ request: { google: expect.objectContaining({ obfuscatedAccountId: "acc-trimmed" }) } })
+  );
+  expect(warnSpy).toHaveBeenCalledWith("[AndroidBilling] purchase failed", "payment-declined");
+  expect(JSON.stringify(warnSpy.mock.calls)).not.toContain("sensitive-token-secret");
+  warnSpy.mockRestore();
 });

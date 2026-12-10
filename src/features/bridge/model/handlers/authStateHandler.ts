@@ -1,3 +1,4 @@
+import { androidBillingService } from '@/features/billing';
 import { cookieBackupService } from '@/shared/lib/cookie-backup';
 import type { AuthStatePayload, BridgeMessage } from '@/shared/types';
 import type { BridgeHandler, HandlerContext } from './types';
@@ -34,6 +35,7 @@ export const authStateHandler: BridgeHandler<AuthStatePayload> = {
 
       case 'logout':
         console.log('[AuthStateHandler] logout — clearing backup');
+        androidBillingService.resetAccountState();
         await cookieBackupService.clear();
         break;
 
