@@ -23,7 +23,7 @@ import { useKeyboardBridge } from '@/features/keyboard-bridge';
 import { MainWebView } from '@/widgets/main-webview';
 import { useWebViewEntry } from '@/shared/lib/webview-entry';
 import { useDeepLink } from '@/features/deep-link';
-import { useBillingLifecycle } from '@/features/billing';
+import { iosBillingService, useBillingLifecycle } from '@/features/billing';
 
 function AppContent() {
   const insets = useSafeAreaInsets();
@@ -63,7 +63,10 @@ function AppContent() {
   useAndroidBackHandler({ webViewRef, canGoBack });
 
   // URL 로드 요청 처리 — createNavigationGate factory로 생성
-  const handleShouldStartLoadWithRequest = createNavigationGate({ handleSocialLogin });
+  const handleShouldStartLoadWithRequest = createNavigationGate({
+    handleSocialLogin,
+    onOpenManageSubscriptions: iosBillingService.openManageSubscriptions,
+  });
 
   // WebView 로드 완료 시 진입 URL 대기분 처리 + 알림 권한 상태 전송
   const handleWebViewLoadEnd = async () => {

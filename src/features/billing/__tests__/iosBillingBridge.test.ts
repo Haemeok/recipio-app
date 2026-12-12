@@ -22,6 +22,7 @@ const mockFetchProducts = jest.fn();
 const mockRequestPurchase = jest.fn();
 const mockGetAvailablePurchases = jest.fn();
 const mockGetPendingTransactionsIOS = jest.fn();
+const mockShowManageSubscriptionsIOS = jest.fn();
 const mockSyncIOS = jest.fn();
 const mockFinishTransaction = jest.fn();
 const mockIsUserCancelledError = jest.fn();
@@ -35,6 +36,7 @@ jest.mock("expo-iap", () => ({
   requestPurchase: (input: unknown) => mockRequestPurchase(input),
   getAvailablePurchases: (input?: unknown) => mockGetAvailablePurchases(input),
   getPendingTransactionsIOS: () => mockGetPendingTransactionsIOS(),
+  showManageSubscriptionsIOS: () => mockShowManageSubscriptionsIOS(),
   syncIOS: () => mockSyncIOS(),
   finishTransaction: (input: unknown) => mockFinishTransaction(input),
   isUserCancelledError: (error: unknown) => mockIsUserCancelledError(error),
@@ -133,6 +135,7 @@ beforeEach(() => {
   mockInitConnection.mockResolvedValue(true);
   mockGetAvailablePurchases.mockResolvedValue([]);
   mockGetPendingTransactionsIOS.mockResolvedValue([]);
+  mockShowManageSubscriptionsIOS.mockResolvedValue([]);
   mockSyncIOS.mockResolvedValue(true);
   mockFinishTransaction.mockResolvedValue(undefined);
   mockIsUserCancelledError.mockReturnValue(false);
@@ -793,4 +796,312 @@ test("지원하지 않는 플랫폼에서는 UNSUPPORTED_PLATFORM을 반환하�
       error: expect.objectContaining({ code: "UNSUPPORTED_PLATFORM" }),
     })
   );
+});
+
+test("T-18: 연간에서 월간으로 다운그레이드 시 기존 활성 구독의 autoRenewPreference가 일치하면 즉시 PURCHASED로 확정한다", async () => {
+  await sendBilling({ v: 1, requestId: "req-conn", sessionId: "sess-1", action: "CONNECT" });
+  sendToWebView.mockClear();
+
+  const downgradedAnnual = makeIOSPurchase({
+    productId: "kr.recipio.app.pro.annual",
+    transactionId: "2000000123456001",
+    renewalInfoIOS: {
+      willAutoRenew: true,
+      autoRenewPreference: "kr.recipio.app.plus.monthly",
+    },
+  });
+  mockRequestPurchase.mockResolvedValueOnce(downgradedAnnual);
+
+  await sendPurchase("req-downgrade-direct", {
+    checkoutId: 401,
+    productId: "kr.recipio.app.plus.monthly",
+    replaceProductId: "kr.recipio.app.pro.annual",
+  });
+
+  expect(mockGetAvailablePurchases).not.toHaveBeenCalled();
+  expect(sendToWebView).toHaveBeenCalledTimes(1);
+  expect(sendToWebView).toHaveBeenCalledWith("BILLING_RESULT", {
+    v: 1,
+    requestId: "req-downgrade-direct",
+    sessionId: "sess-1",
+    action: "PURCHASE",
+    ok: true,
+    data: {
+      outcome: "PURCHASED",
+      receipts: [
+        expect.objectContaining({
+          platform: "APPLE",
+          productId: "kr.recipio.app.pro.annual",
+          proof: "2000000123456001",
+          state: "PURCHASED",
+          checkoutId: 401,
+        }),
+      ],
+    },
+  });
+
+  sendToWebView.mockClear();
+  mockRequestPurchase.mockReturnValueOnce(new Promise(() => undefined));
+  const listenerTask = sendPurchase("req-downgrade-listener", {
+    checkoutId: 402,
+    productId: "kr.recipio.app.plus.monthly",
+  });
+  await flushMicrotasks();
+  updatedListener?.(
+    makeIOSPurchase({
+      productId: "kr.recipio.app.pro.annual",
+      transactionId: "2000000123456002",
+      renewalInfoIOS: {
+        willAutoRenew: true,
+        pendingUpgradeProductId: "kr.recipio.app.plus.monthly",
+      },
+    })
+  );
+  await listenerTask;
+
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-downgrade-listener",
+      ok: true,
+      data: {
+        outcome: "PURCHASED",
+        receipts: [
+          expect.objectContaining({
+            productId: "kr.recipio.app.pro.annual",
+            proof: "2000000123456002",
+            checkoutId: 402,
+          }),
+        ],
+      },
+    })
+  );
+});
+
+test("T-19: 다운그레이드 시 requestPurchase가 빈 값이거나 renewalInfoIOS 없이 반환되면 getAvailablePurchases 폴백으로 확정하고 일치 예약이 없으면 오매칭하지 않는다", async () => {
+  await sendBilling({ v: 1, requestId: "req-conn", sessionId: "sess-1", action: "CONNECT" });
+  sendToWebView.mockClear();
+
+  mockRequestPurchase.mockResolvedValueOnce([]);
+  mockGetAvailablePurchases.mockResolvedValueOnce([
+    makeIOSPurchase({
+      productId: "kr.recipio.app.pro.annual",
+      transactionId: "2000000123456010",
+      renewalInfoIOS: {
+        willAutoRenew: true,
+        autoRenewPreference: "kr.recipio.app.plus.monthly",
+      },
+    }),
+  ]);
+
+  await sendPurchase("req-downgrade-available", {
+    checkoutId: 410,
+    productId: "kr.recipio.app.plus.monthly",
+  });
+
+  expect(mockGetAvailablePurchases).toHaveBeenCalledWith({
+    alsoPublishToEventListenerIOS: false,
+    onlyIncludeActiveItemsIOS: true,
+  });
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-downgrade-available",
+      ok: true,
+      data: {
+        outcome: "PURCHASED",
+        receipts: [
+          expect.objectContaining({
+            productId: "kr.recipio.app.pro.annual",
+            proof: "2000000123456010",
+            checkoutId: 410,
+          }),
+        ],
+      },
+    })
+  );
+
+  sendToWebView.mockClear();
+  mockRequestPurchase.mockResolvedValueOnce(
+    makeIOSPurchase({
+      productId: "kr.recipio.app.pro.annual",
+      transactionId: "2000000123456011",
+    })
+  );
+  mockGetAvailablePurchases.mockResolvedValueOnce([
+    makeIOSPurchase({
+      productId: "kr.recipio.app.pro.annual",
+      transactionId: "2000000123456011",
+    }),
+  ]);
+
+  await sendPurchase("req-downgrade-no-renewal-info", {
+    checkoutId: 411,
+    productId: "kr.recipio.app.plus.monthly",
+  });
+
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-downgrade-no-renewal-info",
+      ok: true,
+      data: {
+        outcome: "PURCHASED",
+        receipts: [
+          expect.objectContaining({
+            productId: "kr.recipio.app.pro.annual",
+            proof: "2000000123456011",
+            checkoutId: 411,
+          }),
+        ],
+      },
+    })
+  );
+
+  sendToWebView.mockClear();
+  mockRequestPurchase.mockResolvedValueOnce([]);
+  mockGetAvailablePurchases.mockResolvedValueOnce([
+    makeIOSPurchase({
+      productId: "kr.recipio.app.pro.annual",
+      transactionId: "2000000123456012",
+      renewalInfoIOS: {
+        willAutoRenew: true,
+        autoRenewPreference: "kr.recipio.app.pro.annual",
+      },
+    }),
+  ]);
+
+  const waitingPurchase = sendPurchase("req-no-false-match", {
+    checkoutId: 412,
+    productId: "kr.recipio.app.plus.monthly",
+  });
+  await flushMicrotasks();
+  expect(sendToWebView).not.toHaveBeenCalled();
+
+  updatedListener?.(
+    makeIOSPurchase({
+      productId: "kr.recipio.app.plus.monthly",
+      transactionId: "2000000123456013",
+    })
+  );
+  await waitingPurchase;
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-no-false-match",
+      ok: true,
+      data: {
+        outcome: "PURCHASED",
+        receipts: [
+          expect.objectContaining({
+            productId: "kr.recipio.app.plus.monthly",
+            proof: "2000000123456013",
+            checkoutId: 412,
+          }),
+        ],
+      },
+    })
+  );
+});
+
+test("T-20: openManageSubscriptions는 이미 FINISH된 구독 변경도 bufferForDelivery 없이 즉시 BILLING_DELIVERY로 전달하고 빈 응답·실패·비iOS를 안전 처리한다", async () => {
+  const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+  await sendBilling({ v: 1, requestId: "req-conn", sessionId: "sess-1", action: "CONNECT" });
+
+  const activeSub = makeIOSPurchase({
+    productId: "kr.recipio.app.pro.annual",
+    transactionId: "2000000555999001",
+    isAutoRenewing: true,
+  });
+  mockRequestPurchase.mockResolvedValueOnce(activeSub);
+  await sendPurchase("req-buy-before-manage", {
+    checkoutId: 501,
+    productId: "kr.recipio.app.pro.annual",
+  });
+  const { deliveryId } = (
+    sendToWebView.mock.calls.at(-1)?.[1] as { data: { receipts: { deliveryId: string }[] } }
+  ).data.receipts[0];
+  await sendBilling({
+    v: 1,
+    requestId: "req-finish-before-manage",
+    sessionId: "sess-1",
+    action: "FINISH",
+    deliveryId,
+  });
+  sendToWebView.mockClear();
+
+  const updatedSub = makeIOSPurchase({
+    productId: "kr.recipio.app.pro.annual",
+    transactionId: "2000000555999001",
+    isAutoRenewing: false,
+  });
+  mockShowManageSubscriptionsIOS.mockResolvedValueOnce([updatedSub, updatedSub]);
+
+  const opened = await iosBillingService.openManageSubscriptions();
+  expect(opened).toBe(true);
+  expect(mockGetAvailablePurchases).not.toHaveBeenCalled();
+  expect(sendToWebView).toHaveBeenCalledTimes(1);
+  expect(sendToWebView).toHaveBeenCalledWith("BILLING_DELIVERY", {
+    v: 1,
+    sessionId: "sess-1",
+    receipts: [
+      expect.objectContaining({
+        platform: "APPLE",
+        productId: "kr.recipio.app.pro.annual",
+        proof: "2000000555999001",
+        state: "PURCHASED",
+        obfuscatedAccountId: VALID_UUID,
+      }),
+    ],
+  });
+
+  sendToWebView.mockClear();
+  iosBillingService.onWebViewUrlChange("https://www.recipio.kr/settings");
+  expect(sendToWebView).not.toHaveBeenCalled();
+
+  mockShowManageSubscriptionsIOS.mockResolvedValueOnce([]);
+  mockGetAvailablePurchases.mockResolvedValueOnce([
+    makeIOSPurchase({
+      productId: "kr.recipio.app.pro.annual",
+      transactionId: "2000000555999002",
+      appAccountToken: "",
+    }),
+    makeIOSPurchase({
+      productId: "kr.recipio.app.pro.annual",
+      transactionId: "2000000555999003",
+      isAutoRenewing: false,
+      expirationDateIOS: 1800000000000,
+    }),
+  ]);
+
+  const openedEmpty = await iosBillingService.openManageSubscriptions();
+  expect(openedEmpty).toBe(true);
+  expect(sendToWebView).toHaveBeenCalledTimes(1);
+  expect(sendToWebView).toHaveBeenCalledWith("BILLING_DELIVERY", {
+    v: 1,
+    sessionId: "sess-1",
+    receipts: [
+      expect.objectContaining({
+        productId: "kr.recipio.app.pro.annual",
+        proof: "2000000555999003",
+        obfuscatedAccountId: VALID_UUID,
+      }),
+    ],
+  });
+
+  sendToWebView.mockClear();
+  iosBillingService.onWebViewUrlChange("https://www.recipio.kr/membership");
+  expect(sendToWebView).not.toHaveBeenCalled();
+
+  mockShowManageSubscriptionsIOS.mockRejectedValueOnce({ code: "service-unavailable" });
+  const failed = await iosBillingService.openManageSubscriptions();
+  expect(failed).toBe(false);
+  expect(warnSpy).toHaveBeenCalledWith(
+    "[IOSBilling] showManageSubscriptions failed",
+    "service-unavailable"
+  );
+
+  Object.defineProperty(Platform, "OS", { value: "android", configurable: true });
+  expect(await iosBillingService.openManageSubscriptions()).toBe(false);
+  warnSpy.mockRestore();
 });

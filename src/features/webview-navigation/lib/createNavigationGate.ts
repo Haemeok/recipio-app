@@ -14,27 +14,52 @@ import { isSocialLoginUrl } from '@/features/social-auth';
 
 import { isAdRedirect } from './isAdRedirect';
 
-interface CreateNavigationGateDeps {
+type CreateNavigationGateDeps = {
   handleSocialLogin: (url: string) => void;
-}
+  onOpenManageSubscriptions?: () => Promise<boolean>;
+};
 
-const isAppleBillingManagementUrl = (rawUrl: string): boolean => {
+const isAppleSubscriptionsUrl = (rawUrl: string): boolean => {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') return false;
-    if (parsed.origin === 'https://apps.apple.com') {
-      return (
-        parsed.pathname === '/account/subscriptions' ||
-        parsed.pathname.startsWith('/account/subscriptions/')
-      );
-    }
-    if (parsed.origin === 'https://reportaproblem.apple.com') {
-      return parsed.pathname.startsWith('/');
-    }
-    return false;
+    if (parsed.protocol !== 'https:' || parsed.origin !== 'https://apps.apple.com') return false;
+    return (
+      parsed.pathname === '/account/subscriptions' ||
+      parsed.pathname.startsWith('/account/subscriptions/')
+    );
   } catch {
     return false;
   }
+};
+
+const isAppleRefundUrl = (rawUrl: string): boolean => {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.origin === 'https://reportaproblem.apple.com' &&
+      parsed.pathname.startsWith('/')
+    );
+  } catch {
+    return false;
+  }
+};
+
+const openExternalWithBrowserFallback = (url: string): void => {
+  void Linking.openURL(url).catch(() => WebBrowser.openBrowserAsync(url));
+};
+
+const openAppleSubscriptionsSheet = async (
+  url: string,
+  onOpenManageSubscriptions: () => Promise<boolean>
+): Promise<void> => {
+  try {
+    if (await onOpenManageSubscriptions()) return;
+  } catch {
+    openExternalWithBrowserFallback(url);
+    return;
+  }
+  openExternalWithBrowserFallback(url);
 };
 
 // onShouldStartLoadWithRequest 핸들러를 만들어 반환.
@@ -52,7 +77,7 @@ const isAppleBillingManagementUrl = (rawUrl: string): boolean => {
 //   6. 임베드 허용 도메인 (유튜브 등) → webview 안에서 로드
 //   7. 그 외 → 인앱 브라우저로 외부 송출
 export const createNavigationGate =
-  ({ handleSocialLogin }: CreateNavigationGateDeps) =>
+  ({ handleSocialLogin, onOpenManageSubscriptions }: CreateNavigationGateDeps) =>
   (request: ShouldStartLoadRequest): boolean => {
     const { url, navigationType, isTopFrame } = request;
 
@@ -106,8 +131,17 @@ export const createNavigationGate =
       return false;
     }
 
-    if (Platform.OS === 'ios' && isAppleBillingManagementUrl(url)) {
-      void Linking.openURL(url).catch(() => WebBrowser.openBrowserAsync(url));
+    if (Platform.OS === 'ios' && isAppleSubscriptionsUrl(url)) {
+      if (onOpenManageSubscriptions) {
+        void openAppleSubscriptionsSheet(url, onOpenManageSubscriptions);
+      } else {
+        openExternalWithBrowserFallback(url);
+      }
+      return false;
+    }
+
+    if (Platform.OS === 'ios' && isAppleRefundUrl(url)) {
+      openExternalWithBrowserFallback(url);
       return false;
     }
 

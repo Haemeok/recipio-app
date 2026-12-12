@@ -9,6 +9,7 @@ import {
   purchaseErrorListener,
   purchaseUpdatedListener,
   requestPurchase,
+  showManageSubscriptionsIOS,
   syncIOS,
   type Product,
   type ProductSubscription,
@@ -36,6 +37,8 @@ type ActivePurchaseAttempt = {
   sessionId: string;
   checkoutId: number;
   productId: string;
+  type: BillingPurchaseIntent["type"];
+  replaceProductId?: string;
   accountId: string;
   timer: ReturnType<typeof setTimeout>;
   resolve: (result: BillingResultPayload) => void;
@@ -108,6 +111,26 @@ const extractResolvedPurchases = (resolved: unknown): PurchaseIOS[] => {
   return [];
 };
 
+const matchesActiveAttempt = (purchase: PurchaseIOS, attempt: ActivePurchaseAttempt): boolean => {
+  if (purchase.productId === attempt.productId) return true;
+  if (attempt.type !== "subs") return false;
+  const renewalInfo = purchase.renewalInfoIOS;
+  return (
+    renewalInfo?.autoRenewPreference === attempt.productId ||
+    renewalInfo?.pendingUpgradeProductId === attempt.productId
+  );
+};
+
+const hasRenewalTarget = (purchase: PurchaseIOS): boolean =>
+  isNonEmptyString(purchase.renewalInfoIOS?.autoRenewPreference) ||
+  isNonEmptyString(purchase.renewalInfoIOS?.pendingUpgradeProductId);
+
+const isLikelySubscription = (purchase: PurchaseIOS): boolean =>
+  purchase.expirationDateIOS != null ||
+  isNonEmptyString(purchase.subscriptionGroupIdIOS) ||
+  purchase.renewalInfoIOS != null ||
+  purchase.isAutoRenewing === true;
+
 const makeErrorResult = (
   requestId: string,
   sessionId: string,
@@ -141,6 +164,7 @@ const createIOSBillingService = () => {
   let hasConnectedSession = false;
   let connectPromise: Promise<boolean> | null = null;
   let pendingRefreshPromise: Promise<void> | null = null;
+  let manageSubscriptionsPromise: Promise<boolean> | null = null;
   let accountStateGeneration = 0;
   let listenersStarted = false;
   let removeUpdatedListener: (() => void) | null = null;
@@ -280,27 +304,34 @@ const createIOSBillingService = () => {
     emitDelivery(pending);
   };
 
+  const settleAttemptWithPurchase = (
+    current: ActivePurchaseAttempt,
+    purchase: PurchaseIOS
+  ): void => {
+    const receipt = toReceipt(purchase, { checkoutId: current.checkoutId });
+    if (!receipt) {
+      const reasonCode =
+        extractNumericTransactionId(purchase) === null
+          ? "invalid-transaction-id"
+          : `purchase-state-${String(purchase.purchaseState)}`;
+      warnBillingError("purchaseUpdated", { code: reasonCode });
+      failActivePurchase(current, "PURCHASE_FAILED", PURCHASE_FAILED_MESSAGE);
+      return;
+    }
+    if (activeSessionId !== null && current.sessionId !== activeSessionId) {
+      failActivePurchase(current, "PURCHASE_FAILED", SESSION_CHANGED_MESSAGE);
+      if (!finishedProofs.has(receipt.proof)) emitDelivery([receipt]);
+      return;
+    }
+    settleActivePurchase(current, makePurchaseOutcome(current, receipt.state, [receipt]));
+  };
+
   const handlePurchaseUpdated = (rawPurchase: Purchase): void => {
     const purchase = toIOSPurchase(rawPurchase);
     const current = activePurchase;
 
-    if (current !== null && purchase.productId === current.productId) {
-      const receipt = toReceipt(purchase, { checkoutId: current.checkoutId });
-      if (!receipt) {
-        const reasonCode =
-          extractNumericTransactionId(purchase) === null
-            ? "invalid-transaction-id"
-            : `purchase-state-${String(purchase.purchaseState)}`;
-        warnBillingError("purchaseUpdated", { code: reasonCode });
-        failActivePurchase(current, "PURCHASE_FAILED", PURCHASE_FAILED_MESSAGE);
-        return;
-      }
-      if (activeSessionId !== null && current.sessionId !== activeSessionId) {
-        failActivePurchase(current, "PURCHASE_FAILED", SESSION_CHANGED_MESSAGE);
-        if (!finishedProofs.has(receipt.proof)) emitDelivery([receipt]);
-        return;
-      }
-      settleActivePurchase(current, makePurchaseOutcome(current, receipt.state, [receipt]));
+    if (current !== null && matchesActiveAttempt(purchase, current)) {
+      settleAttemptWithPurchase(current, purchase);
       return;
     }
 
@@ -564,6 +595,8 @@ const createIOSBillingService = () => {
       sessionId,
       checkoutId: intent.checkoutId,
       productId: intent.productId,
+      type: intent.type,
+      ...(intent.replaceProductId ? { replaceProductId: intent.replaceProductId } : {}),
       accountId: trimmedAccountId,
       timer,
       resolve: resolveAttempt,
@@ -583,6 +616,7 @@ const createIOSBillingService = () => {
     }
     if (activePurchase !== attempt) return resultPromise;
 
+    const attemptGeneration = accountStateGeneration;
     const appleRequest = {
       sku: intent.productId,
       appAccountToken: trimmedAccountId,
@@ -600,14 +634,54 @@ const createIOSBillingService = () => {
     }
 
     requestPromise
-      .then((resolved) => {
-        if (activePurchase !== attempt) return;
-        const matched = extractResolvedPurchases(resolved).find(
+      .then(async (resolved) => {
+        if (activePurchase !== attempt || accountStateGeneration !== attemptGeneration) return;
+        const resolvedPurchases = extractResolvedPurchases(resolved);
+        const matched = resolvedPurchases.find(
           (candidate) =>
-            candidate.productId === attempt.productId &&
+            matchesActiveAttempt(candidate, attempt) &&
             extractNumericTransactionId(candidate) !== null
         );
-        if (matched) handlePurchaseUpdated(matched);
+        if (matched) {
+          handlePurchaseUpdated(matched);
+          return;
+        }
+        if (attempt.type !== "subs") return;
+
+        try {
+          const owned = await runWithReconnect(() =>
+            getAvailablePurchases({
+              alsoPublishToEventListenerIOS: false,
+              onlyIncludeActiveItemsIOS: true,
+            })
+          );
+          if (activePurchase !== attempt || accountStateGeneration !== attemptGeneration) return;
+
+          const matchedOwned = (owned ?? [])
+            .map(toIOSPurchase)
+            .find(
+              (candidate) =>
+                matchesActiveAttempt(candidate, attempt) &&
+                extractNumericTransactionId(candidate) !== null
+            );
+          if (matchedOwned) {
+            handlePurchaseUpdated(matchedOwned);
+            return;
+          }
+        } catch (error) {
+          warnBillingError("purchaseFallback", error);
+          if (activePurchase !== attempt || accountStateGeneration !== attemptGeneration) return;
+        }
+
+        const directActiveCandidates = resolvedPurchases.filter(
+          (candidate) =>
+            candidate.purchaseState === "purchased" &&
+            !hasRenewalTarget(candidate) &&
+            extractNumericTransactionId(candidate) !== null
+        );
+        if (directActiveCandidates.length === 1) {
+          settleAttemptWithPurchase(attempt, directActiveCandidates[0]);
+        }
       })
       .catch((error) => {
         if (activePurchase !== attempt) return;
@@ -749,6 +823,74 @@ const createIOSBillingService = () => {
     };
   };
 
+  const openManageSubscriptions = (): Promise<boolean> => {
+    if (Platform.OS !== "ios") return Promise.resolve(false);
+    if (manageSubscriptionsPromise) return manageSubscriptionsPromise;
+
+    const task = (async () => {
+      if (!(await ensureConnected())) return false;
+
+      const generation = accountStateGeneration;
+      let changedPurchases: PurchaseIOS[];
+      try {
+        changedPurchases = (await showManageSubscriptionsIOS()) ?? [];
+      } catch (error) {
+        markDisconnectedIfNeeded(error);
+        warnBillingError("showManageSubscriptions", error);
+        return false;
+      }
+
+      if (accountStateGeneration !== generation) return true;
+
+      const receipts: BillingReceipt[] = [];
+      const seenProofs = new Set<string>();
+      for (const raw of changedPurchases) {
+        const receipt = toReceipt(toIOSPurchase(raw), { bufferForDelivery: false });
+        if (!receipt || seenProofs.has(receipt.proof)) continue;
+        seenProofs.add(receipt.proof);
+        receipts.push(receipt);
+      }
+
+      if (receipts.length === 0) {
+        try {
+          const owned = await runWithReconnect(() =>
+            getAvailablePurchases({
+              alsoPublishToEventListenerIOS: false,
+              onlyIncludeActiveItemsIOS: true,
+            })
+          );
+          if (accountStateGeneration !== generation) return true;
+
+          const eligible = (owned ?? [])
+            .map(toIOSPurchase)
+            .filter(
+              (purchaseItem) =>
+                purchaseItem.purchaseState === "purchased" &&
+                isNonEmptyString(purchaseItem.appAccountToken) &&
+                extractNumericTransactionId(purchaseItem) !== null &&
+                isNonEmptyString(purchaseItem.productId)
+            );
+          const preferred = eligible.find(isLikelySubscription) ?? eligible[0];
+          if (preferred) {
+            const receipt = toReceipt(preferred, { bufferForDelivery: false });
+            if (receipt) receipts.push(receipt);
+          }
+        } catch (error) {
+          warnBillingError("manageSubscriptionsSync", error);
+          return true;
+        }
+      }
+
+      emitDelivery(receipts);
+      return true;
+    })().finally(() => {
+      if (manageSubscriptionsPromise === task) manageSubscriptionsPromise = null;
+    });
+
+    manageSubscriptionsPromise = task;
+    return task;
+  };
+
   const resetAccountState = (): void => {
     accountStateGeneration += 1;
     pendingRefreshPromise = null;
@@ -768,6 +910,7 @@ const createIOSBillingService = () => {
     hasConnectedSession = false;
     connectPromise = null;
     pendingRefreshPromise = null;
+    manageSubscriptionsPromise = null;
     accountStateGeneration += 1;
     activeSessionId = null;
     activeSender = null;
@@ -788,6 +931,7 @@ const createIOSBillingService = () => {
     purchase,
     restore,
     finish,
+    openManageSubscriptions,
     onWebViewUrlChange,
     resetAccountState,
     resetForTests,
