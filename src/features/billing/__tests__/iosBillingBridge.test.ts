@@ -2,7 +2,10 @@ import React from "react";
 import { AppState, Platform, type AppStateStatus } from "react-native";
 import TestRenderer, { act } from "react-test-renderer";
 import { iosBillingService, useBillingLifecycle } from "@/features/billing";
-import { authStateHandler } from "@/features/bridge/model/handlers/authStateHandler";
+import {
+  authStateHandler,
+  resetAuthStateHandlerForTests,
+} from "@/features/bridge/model/handlers/authStateHandler";
 import { billingHandler } from "@/features/bridge/model/handlers/billingHandler";
 
 const mockCookieClear = jest.fn();
@@ -142,6 +145,7 @@ beforeEach(() => {
   mockCookieClear.mockResolvedValue(undefined);
   mockCookieBackup.mockResolvedValue(undefined);
   iosBillingService.resetForTests();
+  resetAuthStateHandlerForTests();
 });
 
 test("T-04: fetchStoreProducts가 상품 식별자(appleProductId)로 subs와 in-app을 분리 조회하고 가격을 매핑한다", async () => {
@@ -1103,5 +1107,215 @@ test("T-20: openManageSubscriptions는 이미 FINISH된 구독 변경도 bufferF
 
   Object.defineProperty(Platform, "OS", { value: "android", configurable: true });
   expect(await iosBillingService.openManageSubscriptions()).toBe(false);
+  warnSpy.mockRestore();
+});
+
+test("T-16 (S6): 오프라인에서 온라인 복귀 시 iOS 미완료 거래를 재조회해 BILLING_DELIVERY로 전송한다", async () => {
+  const Harness = ({ isOffline }: { isOffline: boolean }) => {
+    useBillingLifecycle("https://www.recipio.kr/membership", isOffline);
+    return null;
+  };
+  let tree!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = TestRenderer.create(React.createElement(Harness, { isOffline: false }));
+  });
+
+  await sendBilling({ v: 1, requestId: "req-conn-net", sessionId: "sess-net", action: "CONNECT" });
+  mockGetPendingTransactionsIOS.mockClear();
+  sendToWebView.mockClear();
+
+  await act(async () => {
+    tree.update(React.createElement(Harness, { isOffline: true }));
+  });
+  await flushMicrotasks();
+  expect(mockGetPendingTransactionsIOS).not.toHaveBeenCalled();
+
+  mockGetPendingTransactionsIOS.mockResolvedValueOnce([
+    makeIOSPurchase({ transactionId: "2000000888000111" }),
+  ]);
+  await act(async () => {
+    tree.update(React.createElement(Harness, { isOffline: false }));
+  });
+  await flushMicrotasks();
+
+  expect(mockGetPendingTransactionsIOS).toHaveBeenCalledTimes(1);
+  expect(sendToWebView).toHaveBeenCalledWith("BILLING_DELIVERY", {
+    v: 1,
+    sessionId: "sess-net",
+    receipts: [expect.objectContaining({ platform: "APPLE", proof: "2000000888000111" })],
+  });
+
+  await act(async () => {
+    tree.unmount();
+  });
+});
+
+test("T-17 (S6): 계정 전환 login 시 iOS 결제 상태를 초기화하고 동일 계정 재로그인·refresh에서는 유지한다", async () => {
+  const logSpy = jest.spyOn(console, "log").mockImplementation(() => undefined);
+
+  await authStateHandler.handle({
+    type: "AUTH_STATE_CHANGED",
+    payload: { event: "login", userId: "ios-user-a" },
+  });
+  await sendBilling({ v: 1, requestId: "req-conn-a", sessionId: "sess-a", action: "CONNECT" });
+
+  iosBillingService.onWebViewUrlChange("https://appleid.apple.com/auth/authorize");
+  updatedListener?.(makeIOSPurchase({ transactionId: "2000000777000001" }));
+  updatedListener?.(makeIOSPurchase({ transactionId: "2000000777000002" }));
+  iosBillingService.onWebViewUrlChange("https://www.recipio.kr/membership");
+  const delivery = sendToWebView.mock.calls.find(([type]) => type === "BILLING_DELIVERY")![1];
+  const finishedReceipt = delivery.receipts.find(
+    (r: { proof: string }) => r.proof === "2000000777000002"
+  );
+  await sendBilling({
+    v: 1,
+    requestId: "req-fin-ios-a",
+    sessionId: "sess-a",
+    action: "FINISH",
+    deliveryId: finishedReceipt.deliveryId,
+  });
+
+  mockRequestPurchase.mockReturnValue(new Promise(() => undefined));
+  const activePurchaseTask = sendPurchase("req-ios-active", { checkoutId: 601 }, "sess-a");
+  await flushMicrotasks();
+  sendToWebView.mockClear();
+
+  await authStateHandler.handle({
+    type: "AUTH_STATE_CHANGED",
+    payload: { event: "login", userId: "ios-user-a" },
+  });
+  await authStateHandler.handle({
+    type: "AUTH_STATE_CHANGED",
+    payload: { event: "refresh" },
+  });
+  await flushMicrotasks();
+  expect(sendToWebView).not.toHaveBeenCalled();
+
+  await authStateHandler.handle({
+    type: "AUTH_STATE_CHANGED",
+    payload: { event: "login", userId: "ios-user-b" },
+  });
+  await activePurchaseTask;
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-ios-active",
+      ok: false,
+      error: expect.objectContaining({ code: "PURCHASE_FAILED" }),
+    })
+  );
+
+  sendToWebView.mockClear();
+  iosBillingService.onWebViewUrlChange("https://www.recipio.kr/membership");
+  expect(sendToWebView).not.toHaveBeenCalled();
+
+  updatedListener?.(makeIOSPurchase({ transactionId: "2000000777000002" }));
+  expect(sendToWebView).toHaveBeenCalledWith("BILLING_DELIVERY", {
+    v: 1,
+    sessionId: "sess-a",
+    receipts: [expect.objectContaining({ proof: "2000000777000002" })],
+  });
+
+  const legacyTask = sendPurchase("req-ios-legacy-login", { checkoutId: 602 }, "sess-a");
+  await flushMicrotasks();
+  sendToWebView.mockClear();
+  await authStateHandler.handle({
+    type: "AUTH_STATE_CHANGED",
+    payload: { event: "login" },
+  });
+  await legacyTask;
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-ios-legacy-login",
+      ok: false,
+      error: expect.objectContaining({ code: "PURCHASE_FAILED" }),
+    })
+  );
+  logSpy.mockRestore();
+});
+
+test("T-18 (S6): iOS finishTransaction이 예외·false 반환·연결 불가로 실패하면 성공으로 삼키지 않고 ok:false 오류를 웹으로 전파하며 재시도 가능 상태를 유지한다", async () => {
+  const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+  await sendBilling({ v: 1, requestId: "req-conn-fin", sessionId: "sess-fin", action: "CONNECT" });
+  mockRequestPurchase.mockResolvedValueOnce(makeIOSPurchase({ transactionId: "2000000999000111" }));
+  await sendPurchase("req-buy-fin", { checkoutId: 701 }, "sess-fin");
+
+  const { deliveryId } = (
+    sendToWebView.mock.calls.at(-1)?.[1] as { data: { receipts: { deliveryId: string }[] } }
+  ).data.receipts[0];
+  sendToWebView.mockClear();
+
+  mockFinishTransaction.mockResolvedValueOnce(false);
+  await sendBilling({
+    v: 1,
+    requestId: "req-finish-false",
+    sessionId: "sess-fin",
+    action: "FINISH",
+    deliveryId,
+  });
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-finish-false",
+      action: "FINISH",
+      ok: false,
+      error: expect.objectContaining({ code: "STORE_UNAVAILABLE" }),
+    })
+  );
+
+  mockFinishTransaction.mockRejectedValueOnce({ code: "service-disconnected" });
+  await sendBilling({
+    v: 1,
+    requestId: "req-finish-disconnect",
+    sessionId: "sess-fin",
+    action: "FINISH",
+    deliveryId,
+  });
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-finish-disconnect",
+      action: "FINISH",
+      ok: false,
+      error: expect.objectContaining({ code: "STORE_UNAVAILABLE" }),
+    })
+  );
+
+  mockInitConnection.mockResolvedValueOnce(false);
+  await sendBilling({
+    v: 1,
+    requestId: "req-finish-offline-store",
+    sessionId: "sess-fin",
+    action: "FINISH",
+    deliveryId,
+  });
+  expect(sendToWebView).toHaveBeenLastCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-finish-offline-store",
+      action: "FINISH",
+      ok: false,
+      error: expect.objectContaining({ code: "STORE_UNAVAILABLE" }),
+    })
+  );
+
+  mockInitConnection.mockResolvedValueOnce(true);
+  mockFinishTransaction.mockResolvedValueOnce(undefined);
+  await sendBilling({
+    v: 1,
+    requestId: "req-finish-recovered",
+    sessionId: "sess-fin",
+    action: "FINISH",
+    deliveryId,
+  });
+  expect(sendToWebView).toHaveBeenLastCalledWith("BILLING_RESULT", {
+    v: 1,
+    requestId: "req-finish-recovered",
+    sessionId: "sess-fin",
+    action: "FINISH",
+    ok: true,
+    data: { deliveryId, finished: true },
+  });
   warnSpy.mockRestore();
 });

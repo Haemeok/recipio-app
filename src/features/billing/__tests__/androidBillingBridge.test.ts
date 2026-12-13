@@ -1,7 +1,10 @@
 import { AppState, Platform, type AppStateStatus } from "react-native";
 import React from "react";
 import TestRenderer, { act } from "react-test-renderer";
-import { authStateHandler } from "@/features/bridge/model/handlers/authStateHandler";
+import {
+  authStateHandler,
+  resetAuthStateHandlerForTests,
+} from "@/features/bridge/model/handlers/authStateHandler";
 import { billingHandler } from "@/features/bridge/model/handlers/billingHandler";
 import { androidBillingService, useAndroidBillingLifecycle } from "@/features/billing";
 
@@ -83,6 +86,7 @@ beforeEach(() => {
   mockCookieClear.mockResolvedValue(undefined);
   mockCookieBackup.mockResolvedValue(undefined);
   androidBillingService.resetForTests();
+  resetAuthStateHandlerForTests();
 });
 
 test("T-app-01: ignores billing requests from untrusted origins", async () => {
@@ -688,7 +692,7 @@ test("T-app-15: rejects subscription replacement when existing token is missing 
       accountId: "acc-99",
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
       replaceProductId: "plus_monthly",
-      googleReplacementMode: 6,
+      googleReplacementMode: 99,
     },
   });
 
@@ -1147,4 +1151,291 @@ test("trims obfuscatedAccountId, rejects values over 64 UTF-8 bytes or chars, an
   expect(warnSpy).toHaveBeenCalledWith("[AndroidBilling] purchase failed", "payment-declined");
   expect(JSON.stringify(warnSpy.mock.calls)).not.toContain("sensitive-token-secret");
   warnSpy.mockRestore();
+});
+
+test("T-16: refreshes and delivers unacknowledged Android purchases when network transitions from offline to online", async () => {
+  const Harness = ({ isOffline }: { isOffline: boolean }) => {
+    useAndroidBillingLifecycle("https://www.recipio.kr/membership", isOffline);
+    return null;
+  };
+  let tree!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = TestRenderer.create(React.createElement(Harness, { isOffline: false }));
+  });
+
+  await sendBilling({
+    v: 1,
+    requestId: "req-connect-net",
+    sessionId: "sess-net",
+    action: "CONNECT",
+  });
+  mockGetAvailablePurchases.mockClear();
+  sendToWebView.mockClear();
+
+  await act(async () => {
+    tree.update(React.createElement(Harness, { isOffline: true }));
+  });
+  await flushMicrotasks();
+  expect(mockGetAvailablePurchases).not.toHaveBeenCalled();
+
+  mockGetAvailablePurchases.mockResolvedValueOnce([
+    {
+      id: "net-1",
+      productId: "plus_monthly",
+      purchaseToken: "gp-net-recovery",
+      purchaseState: "purchased",
+      isAcknowledgedAndroid: false,
+    },
+  ]);
+
+  await act(async () => {
+    tree.update(React.createElement(Harness, { isOffline: false }));
+  });
+  await flushMicrotasks();
+
+  expect(mockGetAvailablePurchases).toHaveBeenCalledTimes(1);
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_DELIVERY",
+    expect.objectContaining({
+      sessionId: "sess-net",
+      receipts: [expect.objectContaining({ proof: "gp-net-recovery" })],
+    })
+  );
+
+  await act(async () => {
+    tree.unmount();
+  });
+});
+
+test("T-17: resets Android billing state on account-switching login while preserving state on same-user re-login and token refresh", async () => {
+  const logSpy = jest.spyOn(console, "log").mockImplementation(() => undefined);
+
+  await authStateHandler.handle({
+    type: "AUTH_STATE_CHANGED",
+    payload: { event: "login", userId: "user-a" },
+  });
+  await sendBilling({
+    v: 1,
+    requestId: "req-connect-switch",
+    sessionId: "sess-a",
+    action: "CONNECT",
+  });
+
+  androidBillingService.onWebViewUrlChange("https://accounts.kakao.com/login");
+  updatedListener?.({
+    id: "p-buf-a",
+    productId: "plus_monthly",
+    purchaseToken: "gp-buf-a",
+    purchaseState: "purchased",
+    isAcknowledgedAndroid: false,
+  });
+  updatedListener?.({
+    id: "p-fin-a",
+    productId: "pro_annual",
+    purchaseToken: "gp-fin-a",
+    purchaseState: "purchased",
+    isAcknowledgedAndroid: false,
+  });
+  androidBillingService.onWebViewUrlChange("https://www.recipio.kr/membership");
+  const delivery = sendToWebView.mock.calls.find(([type]) => type === "BILLING_DELIVERY")![1];
+  const finishedReceipt = delivery.receipts.find((r: { proof: string }) => r.proof === "gp-fin-a");
+  await sendBilling({
+    v: 1,
+    requestId: "req-fin-a",
+    sessionId: "sess-a",
+    action: "FINISH",
+    deliveryId: finishedReceipt.deliveryId,
+  });
+
+  mockRequestPurchase.mockReturnValue(new Promise(() => undefined));
+  const activeAttempt = sendPurchase("req-active-a", { checkoutId: 201 }, "sess-a");
+  await flushMicrotasks();
+  sendToWebView.mockClear();
+
+  await authStateHandler.handle({
+    type: "AUTH_STATE_CHANGED",
+    payload: { event: "login", userId: "user-a" },
+  });
+  await authStateHandler.handle({
+    type: "AUTH_STATE_CHANGED",
+    payload: { event: "refresh" },
+  });
+  await flushMicrotasks();
+  expect(sendToWebView).not.toHaveBeenCalled();
+
+  await authStateHandler.handle({
+    type: "AUTH_STATE_CHANGED",
+    payload: { event: "login", userId: "user-b" },
+  });
+  await activeAttempt;
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-active-a",
+      ok: false,
+      error: expect.objectContaining({ code: "PURCHASE_FAILED" }),
+    })
+  );
+
+  sendToWebView.mockClear();
+  androidBillingService.onWebViewUrlChange("https://www.recipio.kr/membership");
+  expect(sendToWebView).not.toHaveBeenCalled();
+
+  updatedListener?.({
+    id: "p-fin-a-reused",
+    productId: "pro_annual",
+    purchaseToken: "gp-fin-a",
+    purchaseState: "purchased",
+    isAcknowledgedAndroid: false,
+  });
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_DELIVERY",
+    expect.objectContaining({
+      receipts: [expect.objectContaining({ proof: "gp-fin-a" })],
+    })
+  );
+
+  const legacyAttempt = sendPurchase("req-active-b", { checkoutId: 202 }, "sess-a");
+  await flushMicrotasks();
+  sendToWebView.mockClear();
+  await authStateHandler.handle({
+    type: "AUTH_STATE_CHANGED",
+    payload: { event: "login" },
+  });
+  await legacyAttempt;
+  expect(sendToWebView).toHaveBeenCalledWith(
+    "BILLING_RESULT",
+    expect.objectContaining({
+      requestId: "req-active-b",
+      ok: false,
+      error: expect.objectContaining({ code: "PURCHASE_FAILED" }),
+    })
+  );
+  logSpy.mockRestore();
+});
+
+test("T-18: accepts Google Play numeric replacementMode enum values (including DEFERRED=6) and rejects invalid numeric modes", async () => {
+  androidBillingService.start();
+
+  mockGetAvailablePurchases.mockResolvedValueOnce([
+    {
+      id: "order-old-deferred",
+      productId: "plus_monthly",
+      purchaseToken: "gp-token-old-6",
+      purchaseState: "purchased",
+      isAcknowledgedAndroid: true,
+      isSuspendedAndroid: false,
+    },
+  ]);
+  mockRequestPurchase.mockResolvedValueOnce([]);
+
+  await sendPurchase(
+    "req-replace-numeric-deferred",
+    replaceIntent({
+      checkoutId: 301,
+      accountId: "acc-301",
+      googleReplacementMode: 6,
+    }),
+    "sess-replace"
+  );
+
+  expect(mockRequestPurchase).toHaveBeenLastCalledWith({
+    type: "subs",
+    request: {
+      google: {
+        skus: ["pro_annual"],
+        subscriptionOffers: [{ sku: "pro_annual", offerToken: "offer-annual" }],
+        obfuscatedAccountId: "acc-301",
+        purchaseToken: "gp-token-old-6",
+        subscriptionProductReplacementParams: {
+          oldProductId: "plus_monthly",
+          replacementMode: "deferred",
+        },
+      },
+    },
+  });
+  expect(sendToWebView).toHaveBeenLastCalledWith("BILLING_RESULT", {
+    v: 1,
+    requestId: "req-replace-numeric-deferred",
+    sessionId: "sess-replace",
+    action: "PURCHASE",
+    ok: true,
+    data: {
+      outcome: "PURCHASED",
+      receipts: [],
+    },
+  });
+
+  const numericModeCases: [number, string][] = [
+    [1, "with-time-proration"],
+    [2, "charge-prorated-price"],
+    [3, "without-proration"],
+    [5, "charge-full-price"],
+  ];
+
+  for (const [modeNumber, expectedMode] of numericModeCases) {
+    mockGetAvailablePurchases.mockResolvedValueOnce([
+      {
+        id: `order-old-${modeNumber}`,
+        productId: "plus_monthly",
+        purchaseToken: `gp-token-old-${modeNumber}`,
+        purchaseState: "purchased",
+        isAcknowledgedAndroid: true,
+        isSuspendedAndroid: false,
+      },
+    ]);
+    mockRequestPurchase.mockImplementationOnce(async () => {
+      updatedListener?.({
+        id: `order-new-${modeNumber}`,
+        productId: "pro_annual",
+        purchaseToken: `gp-token-new-${modeNumber}`,
+        purchaseState: "purchased",
+      });
+      return null;
+    });
+
+    await sendPurchase(
+      `req-replace-num-${modeNumber}`,
+      replaceIntent({
+        checkoutId: 310 + modeNumber,
+        accountId: `acc-${modeNumber}`,
+        googleReplacementMode: modeNumber,
+      }),
+      "sess-replace"
+    );
+
+    expect(mockRequestPurchase).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        request: {
+          google: expect.objectContaining({
+            subscriptionProductReplacementParams: {
+              oldProductId: "plus_monthly",
+              replacementMode: expectedMode,
+            },
+          }),
+        },
+      })
+    );
+  }
+
+  mockRequestPurchase.mockClear();
+  for (const invalidMode of [0, 4, -1, 99, "UNKNOWN_REPLACEMENT_MODE"]) {
+    await sendPurchase(
+      `req-replace-invalid-${String(invalidMode)}`,
+      replaceIntent({
+        checkoutId: 350,
+        accountId: "acc-350",
+        googleReplacementMode: invalidMode,
+      }),
+      "sess-replace"
+    );
+    expect(sendToWebView).toHaveBeenLastCalledWith(
+      "BILLING_RESULT",
+      expect.objectContaining({
+        ok: false,
+        error: expect.objectContaining({ code: "INVALID_REQUEST" }),
+      })
+    );
+  }
+  expect(mockRequestPurchase).not.toHaveBeenCalled();
 });
