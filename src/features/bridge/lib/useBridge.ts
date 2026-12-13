@@ -1,17 +1,27 @@
-import { useCallback, useMemo, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
 import type { View } from "react-native";
 import type { WebView, WebViewMessageEvent } from "react-native-webview";
-import type { BridgeResponseType, ConsolePayload } from "@/shared/types";
+import type { BridgeMessage, BridgeResponseType, ConsolePayload } from "@/shared/types";
 import { getTrustedBillingOrigins } from "@/features/billing";
 import type { HandlerContext } from "../model/handlers";
 import { messageRouter } from "../model";
 
-interface UseBridgeOptions {
+type UseBridgeOptions = {
   webViewRef: RefObject<WebView | null>;
   captureTargetRef: RefObject<View | null>;
-}
+  onBridgeMessage?: (message: BridgeMessage, sourceUrl?: string) => void;
+};
 
-export const useBridge = ({ webViewRef, captureTargetRef }: UseBridgeOptions) => {
+export const useBridge = ({
+  webViewRef,
+  captureTargetRef,
+  onBridgeMessage,
+}: UseBridgeOptions) => {
+  const onBridgeMessageRef = useRef(onBridgeMessage);
+  useEffect(() => {
+    onBridgeMessageRef.current = onBridgeMessage;
+  }, [onBridgeMessage]);
+
   const sendToWebView = useCallback(
     <T>(type: BridgeResponseType, payload: T) => {
       const message = JSON.stringify({ type, payload });
@@ -79,6 +89,7 @@ export const useBridge = ({ webViewRef, captureTargetRef }: UseBridgeOptions) =>
       } else if (message.type !== "HAPTIC") {
         console.log("[Bridge] Message:", message.type, message.payload);
       }
+      onBridgeMessageRef.current?.(message, event.nativeEvent.url);
       messageRouter.route(message, { ...context, sourceUrl: event.nativeEvent.url });
     },
     [context]

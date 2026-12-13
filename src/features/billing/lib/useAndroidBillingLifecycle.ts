@@ -12,8 +12,12 @@ const getPlatformBillingService = () => {
   return null;
 };
 
-export const useBillingLifecycle = (currentUrl?: string): void => {
+export const useBillingLifecycle = (
+  currentUrl?: string,
+  isOffline = false
+): void => {
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
+  const wasOfflineRef = useRef<boolean>(isOffline);
 
   useEffect(() => {
     const service = getPlatformBillingService();
@@ -43,6 +47,17 @@ export const useBillingLifecycle = (currentUrl?: string): void => {
       service.onWebViewUrlChange(currentUrl);
     }
   }, [currentUrl]);
+
+  useEffect(() => {
+    const wasOffline = wasOfflineRef.current;
+    wasOfflineRef.current = isOffline;
+    if (wasOffline && !isOffline) {
+      const service = getPlatformBillingService();
+      if (service) {
+        void service.refreshPendingDeliveries();
+      }
+    }
+  }, [isOffline]);
 };
 
 export const useAndroidBillingLifecycle = useBillingLifecycle;

@@ -144,6 +144,7 @@ export type ReviewErrorPayload = {
 
 export type AuthStatePayload = {
   event: "login" | "refresh" | "logout";
+  userId?: string;
 };
 
 export type ConsolePayload = {

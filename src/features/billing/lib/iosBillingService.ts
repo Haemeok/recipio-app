@@ -792,8 +792,33 @@ const createIOSBillingService = () => {
     }
 
     const generation = accountStateGeneration;
+    if (!(await ensureConnected())) {
+      return makeErrorResult(
+        requestId,
+        sessionId,
+        "FINISH",
+        "STORE_UNAVAILABLE",
+        "결제 마무리를 완료하지 못했어요. 잠시 후 다시 시도해 주세요."
+      );
+    }
+    if (accountStateGeneration !== generation) {
+      return makeErrorResult(
+        requestId,
+        sessionId,
+        "FINISH",
+        "PURCHASE_FAILED",
+        "계정 상태가 변경되어 결제를 마무리하지 못했어요."
+      );
+    }
+
     try {
-      await finishTransaction({ purchase: pendingPurchase, isConsumable: false });
+      const finishResult: unknown = await finishTransaction({
+        purchase: pendingPurchase,
+        isConsumable: false,
+      });
+      if (finishResult === false) {
+        throw { code: "finish-failed" };
+      }
     } catch (error) {
       markDisconnectedIfNeeded(error);
       warnBillingError("finishTransaction", error);
@@ -891,11 +916,19 @@ const createIOSBillingService = () => {
     return task;
   };
 
-  const resetAccountState = (): void => {
+  const resetAccountState = (
+    reason: "logout" | "account_changed" = "logout"
+  ): void => {
     accountStateGeneration += 1;
     pendingRefreshPromise = null;
     if (activePurchase) {
-      failActivePurchase(activePurchase, "PURCHASE_FAILED", "로그아웃으로 결제가 중단되었어요.");
+      failActivePurchase(
+        activePurchase,
+        "PURCHASE_FAILED",
+        reason === "logout"
+          ? "로그아웃으로 결제가 중단되었어요."
+          : "계정 상태가 변경되어 결제가 중단되었어요."
+      );
     }
     clearAccountCollections();
   };

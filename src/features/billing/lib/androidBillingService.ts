@@ -75,9 +75,20 @@ const REPLACEMENT_MODE_MAP: Record<string, SubscriptionReplacementModeAndroid> =
   "keep-existing": "keep-existing",
 };
 
+const NUMERIC_REPLACEMENT_MODE_MAP: Record<number, SubscriptionReplacementModeAndroid> = {
+  1: "with-time-proration",
+  2: "charge-prorated-price",
+  3: "without-proration",
+  5: "charge-full-price",
+  6: "deferred",
+};
+
 const normalizeReplacementMode = (
   raw: string | number
 ): SubscriptionReplacementModeAndroid | null => {
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) ? (NUMERIC_REPLACEMENT_MODE_MAP[raw] ?? null) : null;
+  }
   if (typeof raw !== "string") return null;
   const normalized = raw.trim().toLowerCase().replace(/_/g, "-");
   return REPLACEMENT_MODE_MAP[normalized] ?? null;
@@ -962,11 +973,19 @@ const createAndroidBillingService = () => {
     };
   };
 
-  const resetAccountState = (): void => {
+  const resetAccountState = (
+    reason: "logout" | "account_changed" = "logout"
+  ): void => {
     accountStateGeneration += 1;
     pendingRefreshPromise = null;
     if (activePurchase) {
-      failActivePurchase(activePurchase, "PURCHASE_FAILED", "로그아웃으로 결제가 중단되었어요.");
+      failActivePurchase(
+        activePurchase,
+        "PURCHASE_FAILED",
+        reason === "logout"
+          ? "로그아웃으로 결제가 중단되었어요."
+          : "계정 상태가 변경되어 결제가 중단되었어요."
+      );
     }
     pendingDeliveriesById.clear();
     deliveryIdByProof.clear();

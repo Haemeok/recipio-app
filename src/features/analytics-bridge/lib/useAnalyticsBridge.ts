@@ -8,10 +8,16 @@ type Sender = <T>(type: BridgeResponseType, payload: T) => void;
 
 export const useAnalyticsBridge = (sendToWebView: Sender) => {
   const cachedRef = useRef<AppContextPayload | null>(null);
+  const inflightRef = useRef<Promise<AppContextPayload> | null>(null);
 
   const sendAppContext = useCallback(async () => {
     if (!cachedRef.current) {
-      cachedRef.current = await collectAppContext();
+      if (!inflightRef.current) {
+        inflightRef.current = collectAppContext().finally(() => {
+          inflightRef.current = null;
+        });
+      }
+      cachedRef.current = await inflightRef.current;
     }
     sendToWebView("APP_CONTEXT", cachedRef.current);
   }, [sendToWebView]);
